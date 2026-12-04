@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.3 (2026-12-05)
+- fix(doctor): 核心依赖检查补上 `pandas`——`engine/scene_classifier.py` 一 import 就用到它，
+  缺了它 encode 阶段会在 ASR 已经跑完整段之后才崩，而 doctor 当时只查 faster-whisper / opencv。
+  修复提示也据此给出 `pip install ... pandas`。
+- fix(render): 工具头部把规整后的 `{ path }` 也算进标签——execute() 会把旧引擎的
+  basename 字符串包成 `{ path, title, duration_s }`，而 render 只认 `local_path`/`source`，
+  于是每条跑通的旧引擎结果都显示成 "🎬 unknown video"。
+- test(self-test): `node dsh/index.js --self-test` 现在先做 schema 子集检查，装了
+  `@deepseek-ai/dsh-tools`（或给了 `DSH_TOOLS=<目录>`）时用 harness 自己的
+  `assertSupportedJsonSchema` / `validateJsonSchemaValue` 复核。此前 type 数组让
+  `ctx.tools.register()` 抛错、被本文件的 catch 吞掉，工具对模型完全不可见，而 self-test 只验
+  render 所以照样通过。
+
 ## 0.5.2 (2026-08-20)
 - fix(security): **key/URL 配对缺陷**——`DEEPSEEK_API_KEY` 此前会发往默认的 `api.xiaomimimo.com`（mimo-v2.5）。三个配置加载点（stages.py / understand_video.py / visual_level.py）统一为配对逻辑：LLM_API_KEY 显式覆盖照用其 URL；DEEPSEEK_API_KEY 未设 LLM_API_URL 时配对 DeepSeek 端点与 deepseek-chat；credentials 文件 fallback 保持各自配对。规则：一把 key 绝不发往不是为它选定的主机。（PR #1204 审阅意见）
 - fix(entry): 对外条目删除不可验证的三个数字（token 压缩 99.95%+ / 单视频 ~0.006 元 / 重复理解 ~1/20 成本）——README 顶部、package.json description、SKILL.md description、dsh/index.js 工具描述改为"它做什么"；成本测量保留在 docs/blog（含方法）。（PR #1204 审阅意见）

@@ -172,7 +172,9 @@ export function apply(ctx, config = {}) {
         const videoLabel =
           typeof video === 'string'
             ? video
-            : video.local_path || video.source || 'unknown video'
+            // execute() 会把旧引擎的 basename 字符串规整成 { path, title, duration_s }，
+            // 少了 path 这一档，规整过的结果就会显示成 "unknown video"。
+            : video.local_path || video.source || video.path || 'unknown video'
         const lines = [`🎬 ${videoLabel}（${value.duration_s}s）`]
         for (const a of value.answers || []) {
           lines.push(`\n❓ ${a.question}\n${a.answer}`)
@@ -251,6 +253,58 @@ const isMain =
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 
+/**
+ * Reject the schema shapes the DSH tool registry refuses, so a regression fails here
+ * instead of silently dropping the tool at load time (register() throws and this file
+ * catches it, which is invisible from the model's side).
+ * @param {unknown} node - schema node to walk.
+ * @param {string} at - diagnostic path.
+ * @returns {void}
+ */
+function assertSupportedSchemaSubset(node, at = 'output.schema') {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) {
+    throw new Error(`${at} must be a schema object`)
+  }
+  if (node.type !== undefined && (typeof node.type !== 'string' || node.type.length === 0)) {
+    throw new Error(`${at}.type must be a single type string (type arrays are not supported)`)
+  }
+  for (const key of ['properties', 'patternProperties']) {
+    const map = node[key]
+    if (map === undefined) continue
+    for (const [name, child] of Object.entries(map)) {
+      assertSupportedSchemaSubset(child, `${at}.${key}.${name}`)
+    }
+  }
+  if (node.items !== undefined) assertSupportedSchemaSubset(node.items, `${at}.items`)
+  for (const key of ['oneOf', 'anyOf', 'allOf']) {
+    if (node[key] === undefined) continue
+    if (!Array.isArray(node[key])) throw new Error(`${at}.${key} must be an array`)
+    node[key].forEach((child, index) => assertSupportedSchemaSubset(child, `${at}.${key}[${index}]`))
+  }
+}
+
+/**
+ * Load the harness's own schema validator when it is installed, so the check is exactly
+ * the one that runs in production rather than a copy of it.
+ * @param {string | undefined} hint - package directory, from DSH_TOOLS.
+ * @returns {Promise<{ assertSupportedJsonSchema: Function } | undefined>} the validator.
+ */
+async function loadHarnessValidator(hint) {
+  const candidates = [hint, '@deepseek-ai/dsh-tools'].filter((value) => value !== undefined)
+  for (const candidate of candidates) {
+    try {
+      const url = candidate.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(candidate)
+        ? pathToFileURL(path.join(candidate, 'lib', 'index.js')).href
+        : candidate
+      const loaded = await import(url)
+      if (typeof loaded.assertSupportedJsonSchema === 'function') return loaded
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return undefined
+}
+
 if (isMain && process.argv.includes('--self-test')) {
   const registered = []
   const ctx = { effect: () => {}, tools: { register: (t) => registered.push(t) } }
@@ -264,6 +318,10 @@ if (isMain && process.argv.includes('--self-test')) {
   // 旧版字符串格式
   const legacy = renderFor('/tmp/old.mp4')
   if (!legacy[0].text.includes('/tmp/old.mp4')) throw new Error('legacy string video not rendered')
+
+  // execute() 规整后的形状（旧引擎返回 basename 字符串时的落点）
+  const normalized = renderFor({ path: '/tmp/normalized.mp4', title: 'normalized', duration_s: 3 })
+  if (!normalized[0].text.includes('/tmp/normalized.mp4')) throw new Error('normalized { path } video not rendered')
 
   // 0.5.0 对象格式（VideoInfo）
   const obj = {
@@ -294,5 +352,21 @@ if (isMain && process.argv.includes('--self-test')) {
   const fallback = renderFor(undefined)
   if (!fallback[0].text.includes('unknown video')) throw new Error('missing video fallback broken')
 
-  console.log(`PASS: ${name} --self-test (schema + render, video object/string compatible)`)
+  // 结构子集：注册表拒收 type 数组等形状，而注册失败会被本文件的 catch 吞掉，
+  // 只能在这里拦下来，否则整条工具对模型不可见。
+  assertSupportedSchemaSubset(tool.output.schema)
+
+  // 生产里由 harness 校验；装了 @deepseek-ai/dsh-tools（或给了 DSH_TOOLS）就跑真校验器。
+  const harness = await loadHarnessValidator(process.env.DSH_TOOLS)
+  if (harness === undefined) {
+    console.log('note: 未找到 @deepseek-ai/dsh-tools，只跑了本地子集检查（DSH_TOOLS=<目录> 可指定）')
+  } else {
+    harness.assertSupportedJsonSchema(tool.output.schema)
+    harness.assertSupportedJsonSchema(tool.parameters)
+    // 引擎回传的两种 video 形状经 execute 规整后都必须是对象，否则 DSH 丢弃整个结果。
+    const normalized = { path: 'clip.mp4', title: 'clip', duration_s: 3 }
+    harness.validateJsonSchemaValue(tool.output.schema, { video: normalized, duration_s: 3, answers: [] })
+  }
+
+  console.log(`PASS: ${name} --self-test (schema subset + render, video object/string compatible)`)
 }
