@@ -104,6 +104,8 @@ def evaluate(manifest, root, budget):
                                 "frames": run.avis["metadata"]["agent_frames_sent"],
                                 "scores": score(run.avis["answers"], case["questions"]), "warnings": run.warnings})
                 (root/"results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+                if run.avis["metadata"]["agent_usage"]["unknown_usage_requests"]:
+                    raise RuntimeError("Stopped remaining benchmark runs: provider usage incomplete; avoid unmetered charges.")
     return results
 
 

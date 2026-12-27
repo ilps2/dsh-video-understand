@@ -1,0 +1,50 @@
+name: AVIS Flash benchmark (one-shot)
+on:
+  push:
+    branches: ['benchmark/avis-060']
+    paths: ['.github/avis-benchmark-request.txt']
+permissions:
+  contents: read
+concurrency:
+  group: avis-flash-060-one-shot
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'ilps2/dsh-video-understand' && github.ref == 'refs/heads/benchmark/avis-060' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare local AVIS dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install -r engine/requirements.txt
+          python -c 'from huggingface_hub import snapshot_download; snapshot_download("Systran/faster-whisper-tiny", allow_patterns=["config.json","model.bin","tokenizer.json","vocabulary.txt","preprocessor_config.json"])'
+          ffmpeg -hide_banner -filters 2>/dev/null | grep -E 'flite|drawtext'
+      - name: Run synthetic two-clip benchmark (8 runs, estimated peak budget CNY 1.20)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+          LLM_API_URL: https://api.deepseek.com/v1/chat/completions
+          LLM_MODEL: deepseek-flash
+          HF_HUB_OFFLINE: '1'
+          HF_HUB_DISABLE_TELEMETRY: '1'
+        run: |
+          if [ -z "$DEEPSEEK_API_KEY" ]; then
+            echo "::error::Temporary benchmark secret is not configured; no API calls made"
+            exit 1
+          fi
+          python experiments/benchmark_evidence_agent.py --out benchmark-output --run --budget-cny 0.15
+      - name: Upload synthetic benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: avis-flash-benchmark-results
+          path: benchmark-output/results.json
+          if-no-files-found: warn
+          retention-days: 7
