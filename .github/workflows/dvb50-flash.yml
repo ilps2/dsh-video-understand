@@ -1,0 +1,37 @@
+name: DynamicVideoBench50 Flash (one-time)
+on:
+  push:
+    branches: [benchmark/dvb50-flash]
+    paths: ['.github/dvb50-benchmark-request.txt']
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install local video tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install Pillow
+      - name: Generate fresh private seed and verify 50 synthetic clips
+        run: python experiments/dvb50/generate.py --out "$RUNNER_TEMP/dvb50" --workers 3
+      - name: Verify sampling and run blind fixed-frame comparison
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: |
+          python experiments/dvb50/flash_eval/run.py --dataset "$RUNNER_TEMP/dvb50" --out "$RUNNER_TEMP/dvb50-results" --dry-run
+          python experiments/dvb50/flash_eval/run.py --dataset "$RUNNER_TEMP/dvb50" --out "$RUNNER_TEMP/dvb50-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-flash-results
+          path: ${{ runner.temp }}/dvb50-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
