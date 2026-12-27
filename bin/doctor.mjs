@@ -114,6 +114,9 @@ const PIP_MIRROR = '-i https://pypi.tuna.tsinghua.edu.cn/simple'
 const coreMods = [
   { mod: 'faster_whisper', pip: 'faster-whisper' },
   { mod: 'cv2', pip: 'opencv-python-headless' },
+  // scene_classifier imports pandas for its weight table; without it the encode stage
+  // fails after ASR has already decoded the whole clip.
+  { mod: 'pandas', pip: 'pandas' },
 ]
 const layerMods = [
   { mod: 'torch', pip: 'torch' },
@@ -127,7 +130,7 @@ if (py) {
     if (!r.ok) missingCore.push(m.pip)
   }
   report('pip-core', CORE, missingCore.length === 0,
-    missingCore.length === 0 ? 'L0 核心依赖齐全（faster-whisper / opencv）' : `缺少核心依赖: ${missingCore.join(', ')}`,
+    missingCore.length === 0 ? 'L0 核心依赖齐全（faster-whisper / opencv / pandas）' : `缺少核心依赖: ${missingCore.join(', ')}`,
     missingCore.length ? `${py.python} -m pip install ${missingCore.join(' ')} ${PIP_MIRROR}` : null)
 
   const missingLayer = layerMods.filter((m) => !pyImport(py.python, m.mod).ok).map((m) => m.pip)
