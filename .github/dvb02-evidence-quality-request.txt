@@ -1,1 +1,1 @@
-Authorized 2026-12-27 18:21 CST: one replacement same-batch three-way run; earlier peak CNY 0.029616, new cap 1.10, cumulative <= 1.2. Preflight and mock all 100 worker calls before API.
+Authorized 2026-12-27 18:40 CST: one fresh same-batch temporal pixel evidence A/B, total peak cap 0.90 CNY; no other API calls or publish.

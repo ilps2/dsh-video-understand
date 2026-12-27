@@ -33,7 +33,7 @@ def run_clip(path,qs,root,budget,mode,v,gold):
             d=stage[key]
             # Exact correctness is scored privately. No candidate answer text
             # or expected answer/timestamps in the output file or logs.
-            trace.append({"stage":"screen" if pos==0 else "review","reason":d["reason"],"candidate_correct":exact(d["candidate"],gold[qid]["answer"]),
+            trace.append({"stage":"screen" if pos==0 else "review","reason":d["reason"],"temporal_method":d.get("temporal_method"),"candidate_correct":exact(d["candidate"],gold[qid]["answer"]),
                           "model_answered":d["model_answered"],"needs_more":d["needs_more"],"matched_times":d["matched_times"]})
         final_reason=a.get("evidence_reason") or ("ACCEPTED" if a["status"]=="answered" else data["diagnostics"].get("final",{}).get(key) or (trace[-1]["reason"] if trace else "NO_RESPONSE"))
         if a["status"]=="insufficient_evidence" and final_reason=="ACCEPTED":final_reason="REVIEW_NO_NEW_EVIDENCE"

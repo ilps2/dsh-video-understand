@@ -25,7 +25,7 @@ def observe(self,*args,**kwargs):
         elif not answer["evidence"]:reason="NO_VALID_TIMESTAMP"
         elif sequence_required(answer["question"]) and len({e["start_s"] for e in answer["evidence"]})<2:reason="MISSING_DISTINCT_TIMESTAMPS"
         else:reason="OTHER_LOCAL_REJECTION"
-        stage[i]={"reason":reason,"candidate":value if type(value) in (str,int,float) else None,
+        stage[i]={"reason":reason,"temporal_method":native.get(i,{}).get("temporal_method"),"candidate":value if type(value) in (str,int,float) else None,
                   "model_answered":raw.get("status")=="answered","needs_more":raw.get("needs_more") is True,
                   "matched_times":len({e["start_s"] for e in answer["evidence"]})}
     stages.append(stage)
