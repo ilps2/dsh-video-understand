@@ -1,0 +1,1 @@
+One authorized run, 2026-12-27: compare exact 0.6.0 and PR11, maximum conservative peak estimate CNY 1.2. Do not rerun.

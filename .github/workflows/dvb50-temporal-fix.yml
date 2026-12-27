@@ -1,0 +1,51 @@
+name: AVIS temporal evidence blind comparison
+on:
+  push:
+    branches: [benchmark/dvb50-temporal-fix]
+    paths: ['.github/dvb50-temporal-fix-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dd599877bc527d103260e12ed63fb8a1ec5348b3
+          path: published
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5dc6c44adbd016f0cc5836c0150162a1ccea511e
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare minimal runtime and validate candidate
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r candidate/engine/requirements-lite.txt pytest
+          (cd candidate && python -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py)
+          python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+      - name: Generate and verify 50 fresh private-seed videos
+        run: |
+          python experiments/temporal_bench/generate.py --out "$RUNNER_TEMP/dvb-temporal" --workers 3
+          python experiments/temporal_bench/compare.py --dataset "$RUNNER_TEMP/dvb-temporal" --out "$RUNNER_TEMP/dvb-temporal-results" --old-root published --new-root candidate
+      - name: Run authorized blind A/B (total budget 1.2 CNY conservative peak)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/temporal_bench/compare.py --dataset "$RUNNER_TEMP/dvb-temporal" --out "$RUNNER_TEMP/dvb-temporal-results" --old-root published --new-root candidate --run --budget-cny 1.2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-temporal-comparison
+          path: ${{ runner.temp }}/dvb-temporal-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
