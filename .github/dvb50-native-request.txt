@@ -1,0 +1,1 @@
+One-time user-authorized comparison: AVIS Hybrid DeepSeek Flash vs Qwen3.8-Flash native MP4 (2 fps). 50 freshly generated videos, 92 visual questions, total conservative CNY 5 cap. User confirmed configured credentials. No retries, no deployment, no answer key or seed in artifact.
