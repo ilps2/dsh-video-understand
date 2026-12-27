@@ -101,17 +101,28 @@ def select_tiles(frames,rate,duration):
             candidates += [min(b-1,int(a+(k+.5)*(b-a)/count)) for k in range(count)]
         candidates=sorted(set(candidates))
         chosen=[]
-        while candidates and len(chosen)<TILES_PER_SEGMENT:
-            def rank(i):
-                rare=1/math.sqrt(max(1,frequency[i]))
-                if not chosen:return rare
-                dist=min(float(np.mean(np.abs(f[i]-f[j]))) for j in chosen)
-                separation=min(abs(i-j)/rate for j in chosen)
-                return rare*2+min(dist/30,1.5)+.10*min(separation/6,1)
-            best=max(candidates,key=lambda i:(rank(i),-i))
-            chosen.append(best);candidates.remove(best)
+        def rank(i):
+            rare=1/math.sqrt(max(1,frequency[i]))
+            if not chosen:return rare
+            dist=min(float(np.mean(np.abs(f[i]-f[j]))) for j in chosen)
+            separation=min(abs(i-j)/rate for j in chosen)
+            return rare*2+min(dist/30,1.5)+.10*min(separation/6,1)
+        def take(pool):
+            nonlocal candidates
+            best=max(pool,key=lambda i:(rank(i),-i))
+            chosen.append(best)
             # Avoid nearly identical repeated presenter states within a segment.
-            candidates=[i for i in candidates if float(np.mean(np.abs(f[i]-f[best])))>=8]
+            candidates=[i for i in candidates if i!=best and float(np.mean(np.abs(f[i]-f[best])))>=8]
+        # One distinct state per temporal third, then the fourth slot by
+        # novelty. A burst of many cuts in one part must not erase an earlier
+        # viewing opportunity. Process rarer thirds first to avoid filling all
+        # slots with the recurring background.
+        def bucket(i):return min(2,int(3*(i-l)/max(1,r-l)))
+        bins=sorted(range(3),key=lambda b:min((frequency[i] for i in candidates if bucket(i)==b),default=n+1))
+        for b in bins:
+            pool=[i for i in candidates if bucket(i)==b]
+            if pool:take(pool)
+        while candidates and len(chosen)<TILES_PER_SEGMENT:take(candidates)
         ids=[]
         for i in sorted(chosen):
             tid=len(tiles)+1;ids.append(tid)

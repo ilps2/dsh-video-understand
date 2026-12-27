@@ -107,3 +107,15 @@ def test_run_hybrid_selects_long_path(tmp_path,monkeypatch):
         def run(self):return True
     monkeypatch.setattr("engine.segmented_atlas.SegmentedAtlasAgent",Fake)
     assert run_hybrid(c) and called==[c]
+
+def test_time_balanced_selection_reserves_early_distinct_state():
+    rate=2.;duration=210.;n=int(rate*duration)
+    f=np.full((n,H,W,3),100,dtype=np.uint8)
+    # A short distinct view early in the first chapter, then many colorful cuts
+    # in its later third. A pure diversity rank must not erase the earlier one.
+    f[6:8]=[220,15,20]
+    for j,color in enumerate(([20,200,30],[30,50,220],[240,220,10],[180,15,220],[200,100,35],[10,210,210])):
+        f[40+j*3:42+j*3]=color
+    tiles,segments,_=select_tiles(f,rate,duration)
+    assert any(3<=t["t"]<4 for t in tiles)
+    assert len([t for t in tiles if t["segment"]==1])<=TILES_PER_SEGMENT
