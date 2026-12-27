@@ -18,12 +18,10 @@ def ctx(tmp,q,**kw):
     return c
 def images(body):
     return [x for m in body["messages"] if isinstance(m["content"],list) for x in m["content"] if x.get("type")=="image_url"]
-def index(body):
-    return json.loads(body["messages"][1]["content"].split("data): ",1)[1])["index"]
 def response(entries,usage=True):
     return {"choices":[{"message":{"content":json.dumps({"answers":entries})}}],"usage":{"prompt_tokens":100,"completion_tokens":10} if usage else {}}
-def answer(i,ids,val="red",more=False):
-    return {"id":i,"answer":val,"status":"answered","evidence_ids":ids,"needs_more":more}
+def answer(i,ts,val="red",more=False):
+    return {"id":i,"answer":val,"status":"answered","evidence_s":ts,"needs_more":more}
 
 def test_atlas_pipeline_one_call(tmp_path,monkeypatch):
     from engine.pipeline import run_pipeline
@@ -31,8 +29,7 @@ def test_atlas_pipeline_one_call(tmp_path,monkeypatch):
     calls=[]
     def transport(body,*_):
         calls.append(body);assert len(images(body))==1
-        refs=index(body)["atlas_samples"];assert refs
-        return response([answer(1,[refs[0]["id"]])])
+        return response([answer(1,[0.0])])
     monkeypatch.setattr("engine.atlas_agent.AtlasAgent",lambda c,layer=None:AtlasAgent(c,layer,config=CFG,transport=transport))
     result=run_pipeline(c)
     assert not result["errors"] and not validate_result(result)
@@ -46,7 +43,7 @@ def test_ocr_first_call(tmp_path):
     calls=[]
     def transport(body,*_):
         calls.append(body);assert 2<=len(images(body))<=3
-        return response([answer(1,[index(body)["atlas_samples"][0]["id"]],"ABC")])
+        return response([answer(1,[0.0],"ABC")])
     AtlasAgent(c,config=CFG,transport=transport).run()
     assert len(calls)==1 and c.avis["answers"][0]["answer"]=="ABC"
 
@@ -54,9 +51,8 @@ def test_multi_evidence_first_no_redundant_review(tmp_path):
     c=ctx(tmp_path,["How many distinct screen transitions occurred?"])
     calls=[]
     def transport(body,*_):
-        calls.append(body);refs=index(body)["atlas_samples"]
-        assert len({r["start_s"] for r in refs})>=2
-        return response([answer(1,[r["id"] for r in refs[:2]],"1")])
+        calls.append(body)
+        return response([answer(1,[0.0,2.5],"1")])
     AtlasAgent(c,config=CFG,transport=transport).run()
     assert len(calls)==1 and c.avis["answers"][0]["answer_status"]=="answered"
 
@@ -64,15 +60,15 @@ def test_only_unresolved_review_and_unknown_budget(tmp_path):
     c=ctx(tmp_path,["What color is the screen?","When did the background change?"])
     calls=[]
     def transport(body,*_):
-        calls.append(body);refs=index(body)["atlas_samples"]
+        calls.append(body)
         if len(calls)==1:
-            return response([answer(1,[refs[0]["id"]]),dict(answer(2,[refs[0]["id"]],more=True),seek_times=[2.0,3.0])])
+            return response([answer(1,[0.0]),dict(answer(2,[0.0],more=True),seek_times=[2.0,3.0])])
         assert len(images(body))<=6
         assert '"id":1,"question"' not in body["messages"][-1]["content"][-1]["text"]
         import re
-        rr=[re.search(r"evidence_id=(\S+)",x["text"]).group(1) for x in body["messages"][-1]["content"] if x.get("type")=="text" and x["text"].startswith("Frame evidence_id=")]
+        rr=[float(re.search(r"timestamp=([0-9.]+)s",x["text"]).group(1)) for x in body["messages"][-1]["content"] if x.get("type")=="text" and x["text"].startswith("Frame evidence_id=")]
         assert rr
-        return response([answer(2,[refs[0]["id"],rr[-1]],"2.0")])
+        return response([answer(2,[0.0,rr[-1]],"2.0")])
     AtlasAgent(c,config=CFG,transport=transport).run()
     assert len(calls)==2
     assert c.avis["answers"][0]["answer"]=="red"
@@ -80,8 +76,8 @@ def test_only_unresolved_review_and_unknown_budget(tmp_path):
     c=ctx(tmp_path,["What color is the screen?","When did the background change?"])
     calls.clear()
     def unknown(body,*_):
-        calls.append(body);r=index(body)["atlas_samples"][0]["id"]
-        return response([answer(1,[r]),answer(2,[r],more=True)],usage=False)
+        calls.append(body)
+        return response([answer(1,[0.0]),answer(2,[0.0],more=True)],usage=False)
     AtlasAgent(c,config=CFG,transport=unknown).run()
     assert len(calls)==1 and c.avis["answers"][1]["answer_status"]=="insufficient_evidence"
 
@@ -103,3 +99,13 @@ def test_atlas_real_image_and_bounded_sources(tmp_path):
     assert o.is_file() and 0<o.stat().st_size<=2*1024*1024
     assert m["samples"]<=720 and m["states_displayed"]<=12
     assert all(0<=t<5 for t in m["base_times"]+m["crop_times"])
+
+def test_timestamp_not_displayed_is_not_evidence(tmp_path):
+    c=ctx(tmp_path,["What color is the screen?"],max_rounds=1)
+    def transport(body,*_):
+        prompt=body["messages"][-1]["content"][-1]["text"]
+        assert "short exact value" in prompt and "ONLY the concise answer value" in prompt
+        assert "evidence_ids" not in prompt
+        return response([answer(1,[4.91],"red")])
+    AtlasAgent(c,config=CFG,transport=transport).run()
+    assert c.avis["answers"][0]["answer_status"]=="insufficient_evidence"
