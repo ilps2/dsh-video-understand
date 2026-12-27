@@ -188,3 +188,52 @@ class ContentAddressableCache:
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.close()
         return False
+
+def valid_avis_layer(path, require_clip=False, require_base=True):
+    """Only completed, readable layers count as cache hits (including silent ASR)."""
+    import json
+    path = Path(path)
+    try:
+        manifest = json.loads((path / "avis.json").read_text(encoding="utf-8"))
+        signals = manifest["signals"]
+        asr = signals["asr"]
+        if not (path / "transcript.jsonl").is_file() or not (path / "timeline.csv").is_file():
+            return False
+        if not require_clip:
+            return True
+        if (require_base and asr.get("model") not in ("base", "small")) or signals.get("clip", {}).get("available") is not True:
+            return False
+        return valid_clip_index(path)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def valid_clip_index(path):
+    """Validate the actual index and timestamp count, not a directory name."""
+    import json
+    import math
+    import zipfile
+    import numpy as np
+    path = Path(path)
+    try:
+        meta = json.loads((path / "clip_meta.json").read_text(encoding="utf-8"))
+        timestamps = meta["timestamps"]
+        with np.load(path / "clip.npz", allow_pickle=False) as index:
+            emb = index["embeddings"]
+            return (emb.ndim == 2 and emb.shape[0] > 0 and emb.shape[1] > 0
+                    and isinstance(timestamps, list) and emb.shape[0] == len(timestamps)
+                    and all(isinstance(t, (int, float)) and math.isfinite(t) and t >= 0 for t in timestamps)
+                    and bool(np.isfinite(emb).all()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, zipfile.BadZipFile):
+        return False
+
+
+def find_valid_layer(root, require_clip=False, require_base=True):
+    """Resolve a completed layer in a tag directory, regardless of original filename."""
+    root = Path(root)
+    if not root.is_dir():
+        return None
+    for candidate in [root, *sorted(root.glob("*_avis"))]:
+        if candidate.is_dir() and valid_avis_layer(candidate, require_clip, require_base):
+            return str(candidate)
+    return None

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.5.4 (2026-12-27)
+- fix(scenes): **encode 阶段必崩的 ImportError**——`engine/avis.py` 的两处
+  `from scene_classifier import SceneClassifier` 在 scene_classifier 重构成函数式 API
+  （`detect_scene_boundaries` / `classify_scenes_by_motion`）之后就没有对应类了，
+  `avis encode` / 语义层构建 / `avis clip` 全部在 ASR 已经把整段音频跑完之后才炸。
+  现在 `scene_classifier` 补回 `SceneClassifier` 兼容类（source 可以是视频，也可以是
+  旧的 `mv.npz`），新增 `analyze_scenes()` 一次取得边界 + 逐秒标签 + 逐秒权重，
+  `avis.encode` 与 `avis.clip` 改用新 API。
+- fix(scenes): 场景信号不再以 MV 提取成功为前提（MV 只影响抽帧策略）。此前 `has_mv`
+  为假时 `scenes.csv` 干脆不写，信息层也就没有结构段。
+- fix(scenes): PyAV ≥14 不再暴露 `stream.side_data_type`，MV 路径每次都抛
+  AttributeError 并打印告警后回退帧差。现在探测一次即降级（同一进程内不再重试、
+  不再刷屏）。
+- fix(scenes): 帧差 fallback 的阈值（`max(0.4, mean+2σ)`）把 40% 归一化帧差当门槛，
+  实际几乎检不出任何切点。改为稳健阈值 `median + 4·MAD`（夹在 `[0.05, 0.35]`），
+  并修掉首个 diff 被跳过的 off-by-one。
+- fix(scenes): `transition` 只在该秒本来没有标签变化时补标记——否则一个切点会被
+  算成两个边界（`scene-switch-5s.mp4` 曾报 3 个边界，实际 1 个）。首个采样秒不再
+  伪造 `motion_low` 标签。
+- refactor(scenes): 抽出 `scene_boundaries_from_csv()`，`build_fused_prompt` 与
+  `clip_from_avis` 共用同一套边界口径（manifest 与信息层的边界数不再一个 1 一个 2）。
+- test: 新增 `test/test_scene_classifier.py`（11 用例）覆盖兼容类（视频/npz 两种 source）、
+  硬切检出、静帧无假阳性、权重对齐、scenes.csv 往返解析。
+- fix(doctor): 核心依赖检查补上 `pandas`——`engine/scene_classifier.py` 一 import 就用到它，
+  缺了它 encode 阶段会在 ASR 已经跑完整段之后才崩，而 doctor 当时只查 faster-whisper / opencv。
+  修复提示也据此给出 `pip install ... pandas`。
+- fix(render): 工具头部把规整后的 `{ path }` 也算进标签——execute() 会把旧引擎的
+  basename 字符串包成 `{ path, title, duration_s }`，而 render 只认 `local_path`/`source`，
+  于是每条跑通的旧引擎结果都显示成 "🎬 unknown video"。
+- test(self-test): `node dsh/index.js --self-test` 现在先做 schema 子集检查，装了
+  `@deepseek-ai/dsh-tools`（或给了 `DSH_TOOLS=<目录>`）时用 harness 自己的
+  `assertSupportedJsonSchema` / `validateJsonSchemaValue` 复核。此前 type 数组让
+  `ctx.tools.register()` 抛错、被本文件的 catch 吞掉，工具对模型完全不可见，而 self-test 只验
+  render 所以照样通过。
+- fix(cache): CLIP 检索 JSON 序列化、内容哈希语义层与依赖（PR #6）。
+- fix(cache): 按内容哈希和层级独立复用，不再因 tiny/base_clip 交替访问重复构建；验证实际 transcript、timeline、manifest 与 CLIP 索引，残缺层不算命中。
+- fix(scenes): 显式保存真实切点，与运动标签分离；旧 CSV 按秒数解析；禁止加载 pickled NPZ。
+- test: 增加缓存交替、残缺缓存、CLIP 序列化、真实切点、旧 CSV 及安全加载回归测试。
+
 ## 0.5.2 (2026-08-20)
 - fix(security): **key/URL 配对缺陷**——`DEEPSEEK_API_KEY` 此前会发往默认的 `api.xiaomimimo.com`（mimo-v2.5）。三个配置加载点（stages.py / understand_video.py / visual_level.py）统一为配对逻辑：LLM_API_KEY 显式覆盖照用其 URL；DEEPSEEK_API_KEY 未设 LLM_API_URL 时配对 DeepSeek 端点与 deepseek-chat；credentials 文件 fallback 保持各自配对。规则：一把 key 绝不发往不是为它选定的主机。（PR #1204 审阅意见）
 - fix(entry): 对外条目删除不可验证的三个数字（token 压缩 99.95%+ / 单视频 ~0.006 元 / 重复理解 ~1/20 成本）——README 顶部、package.json description、SKILL.md description、dsh/index.js 工具描述改为"它做什么"；成本测量保留在 docs/blog（含方法）。（PR #1204 审阅意见）

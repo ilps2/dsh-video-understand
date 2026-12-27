@@ -1426,45 +1426,27 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
 
 
 def _has_full_layer_cache(ctx: ProcessingContext) -> bool:
-    """检查完整语义层（base 全量 + CLIP）缓存是否已存在。
-    兼容两种缓存布局：本引擎 cache_dir/layers/{hash}_base_clip 与旧路径 workdir/avis_cache/{hash}/base_clip。"""
+    return _layer_dir(ctx) is not None
+
+
+def _layer_dir(ctx: ProcessingContext):
+    """Resolve a verified full base+CLIP layer in either supported cache layout."""
+    from .cache_content import find_valid_layer
     if not ctx.local_video_path or not os.path.exists(ctx.local_video_path):
-        return False
+        return None
     try:
         h = _video_content_hash(ctx.local_video_path)
     except Exception:
-        return False
+        return None
     candidates = []
     if ctx.cache_dir:
         candidates.append(os.path.join(ctx.cache_dir, "layers", f"{h}_base_clip"))
     if ctx.work_dir:
         candidates.append(os.path.join(ctx.work_dir, "avis_cache", h, "base_clip"))
-    return any(os.path.exists(p) for p in candidates)
-
-
-def _layer_dir(ctx: ProcessingContext):
-    """完整语义层目录（含 avis.json 的目录；不存在时返回 None）。"""
-    if not ctx.local_video_path or not os.path.exists(ctx.local_video_path):
-        return None
-    try:
-        h = _video_content_hash(ctx.local_video_path)
-    except Exception:
-        return None
-    for cand in (
-        os.path.join(ctx.cache_dir or "", "layers", f"{h}_base_clip"),
-        os.path.join(ctx.work_dir or "", "avis_cache", h, "base_clip"),
-    ):
-        if not os.path.exists(cand):
-            continue
-        # encode_video 输出为 {base}/video_avis/（含 avis.json）；直接命中则用根目录
-        direct = os.path.join(cand, "avis.json")
-        if os.path.exists(direct):
-            return cand
-        # 子目录 {stem}_avis/ 内含 avis.json
-        for sub in sorted(os.listdir(cand)):
-            sub_path = os.path.join(cand, sub)
-            if os.path.isdir(sub_path) and os.path.exists(os.path.join(sub_path, "avis.json")):
-                return sub_path
+    for cand in candidates:
+        layer = find_valid_layer(cand, require_clip=True)
+        if layer:
+            return layer
     return None
 
 
@@ -1511,8 +1493,9 @@ def build_semantic_layer(ctx: ProcessingContext, force: bool = False) -> Optiona
             use_obj_tracks=True,
             device="auto",
         )
-        if avis_dir is None or not os.path.exists(avis_dir):
-            ctx.add_warning("LAYER_BUILD_FAILED", "语义层构建失败（encode_video 返回空）", stage="layer")
+        from .cache_content import valid_avis_layer
+        if avis_dir is None or not valid_avis_layer(avis_dir, require_clip=True):
+            ctx.add_warning("LAYER_BUILD_FAILED", "语义层构建未完成（缺少有效的 ASR/CLIP 索引）", stage="layer")
             return None
         print(f"  ✅ [语义层] 构建完成（{time.time() - t0:.0f}s）→ {avis_dir}", flush=True)
         return str(avis_dir)

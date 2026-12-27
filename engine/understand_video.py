@@ -195,52 +195,43 @@ def encode_cached(video_path, workdir, asr_model="tiny", use_clip=False):
     
     使用 ContentAddressableCache 实现跨路径/跨设备缓存复用。
     """
-    from engine.cache_content import ContentAddressableCache
-    
-    # 创建缓存实例
-    cache = ContentAddressableCache(cache_root=os.path.join(workdir, "content_cache"))
-    
-    # 检查缓存是否命中
-    cached_avis = cache.get(video_path)
-    if cached_avis and os.path.exists(os.path.join(cached_avis, "avis.json")):
-        tag = asr_model + ("_clip" if use_clip else "")
-        print(f"♻️  语义层缓存命中: {tag}（内容哈希）", flush=True)
-        cache.close()
-        return cached_avis, cache.compute_hash(video_path)
-    
-    # 缓存未命中，执行 encode
+    from engine.cache_content import ContentAddressableCache, find_valid_layer, valid_avis_layer
     tag = asr_model + ("_clip" if use_clip else "")
-    content_hash = cache.compute_hash(video_path)
-    cache_dir = os.path.join(workdir, "avis_cache", content_hash, tag)
-    stem = os.path.splitext(os.path.basename(video_path))[0] + "_avis"
-    avis_dir = os.path.join(cache_dir, stem)
-    
-    os.makedirs(cache_dir, exist_ok=True)
-    cmd = [PY, AVIS, "encode", video_path, "-o", cache_dir, "--obj-tracks",
-           "--asr-model", asr_model, "--skip-mv"]
-    if use_clip:
-        cmd.append("--clip")
-    r = run(cmd)
-    if r.returncode != 0:
-        cache.close()
-        raise SystemExit(f"encode 失败: {r.stderr[-400:]}")
-    
-    # 写入缓存
-    cache.put(video_path, avis_dir)
-    cache.close()
-    
+    with ContentAddressableCache(cache_root=os.path.join(workdir, "content_cache")) as cache:
+        content_hash = cache.compute_hash(video_path)
+        cache_dir = os.path.join(workdir, "avis_cache", content_hash, tag)
+        # The SQLite index stores one row per content hash. Resolve each layer by
+        # its own tag directory so toggling tiny/base_clip never evicts another layer.
+        cached = find_valid_layer(cache_dir, require_clip=use_clip, require_base=asr_model == "base")
+        if cached:
+            print(f"♻️  语义层缓存命中: {tag}（内容哈希）", flush=True)
+            return cached, content_hash
+        stem = os.path.splitext(os.path.basename(video_path))[0] + "_avis"
+        avis_dir = os.path.join(cache_dir, stem)
+        os.makedirs(cache_dir, exist_ok=True)
+        cmd = [PY, AVIS, "encode", video_path, "-o", cache_dir, "--obj-tracks",
+               "--asr-model", asr_model, "--skip-mv"]
+        if use_clip:
+            cmd.append("--clip")
+        r = run(cmd)
+        if r.returncode != 0:
+            raise SystemExit(f"encode 失败: {r.stderr[-400:]}")
+        if not valid_avis_layer(avis_dir, require_clip=use_clip, require_base=asr_model == "base"):
+            raise SystemExit(f"encode 未完成: {tag} 缺少有效的语义层文件")
+        cache.put(video_path, avis_dir)
     print(f"✅ {tag} 语义层已构建并缓存", flush=True)
     return avis_dir, content_hash
 
+
 def layer_cache_status(video_path, workdir):
-    """检查视频已有哪些语义层缓存。返回 (has_tiny, has_full)。"""
-    import hashlib
-    st = os.stat(video_path)
-    h = hashlib.md5(f"{video_path}:{st.st_size}:{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    """Return completed tiny/full layers, using the same hash as encode_cached."""
+    from engine.cache_content import ContentAddressableCache, find_valid_layer
+    with ContentAddressableCache(cache_root=os.path.join(workdir, "content_cache")) as cache:
+        h = cache.compute_hash(video_path)
     base = os.path.join(workdir, "avis_cache", h)
-    has_tiny = os.path.exists(os.path.join(base, "tiny"))
-    has_full = os.path.exists(os.path.join(base, "base_clip"))
-    return has_tiny, has_full
+    return (bool(find_valid_layer(os.path.join(base, "tiny"))),
+            bool(find_valid_layer(os.path.join(base, "base_clip"), require_clip=True)))
+
 
 def load_transcript(avis_dir):
     tr = os.path.join(avis_dir, "transcript.jsonl")
@@ -294,9 +285,9 @@ def is_timing_question(question):
 
 def clip_search(avis_dir, query, top_k=3):
     """调 avis.py search_avis 返回 [(timestamp, score)]。"""
-    code = (f"import sys, pathlib; sys.path.insert(0, {os.path.dirname(AVIS)!r}); "
+    code = (f"import sys, pathlib, json; sys.path.insert(0, {os.path.dirname(AVIS)!r}); "
             f"from avis import search_avis; "
-            f"print(repr(search_avis(pathlib.Path({str(avis_dir)!r}), {query!r}, {top_k})))")
+            f"print(json.dumps(search_avis(pathlib.Path({str(avis_dir)!r}), {query!r}, {top_k})))")
     r = run([PY, "-c", code], timeout=180)
     for line in reversed(r.stdout.strip().splitlines()):
         if line.startswith("["):
@@ -328,11 +319,10 @@ def locate_visual(question, video_path, avis_dir, workdir, dur, title=""):
     with urllib.request.urlopen(req, timeout=60) as resp:
         r = json.loads(resp.read())
     try:
-        queries = parse_json_obj(r["choices"][0]["message"]["content"])
-        if isinstance(queries, dict):
-            queries = list(queries.values())
-        queries = [q for q in (queries or []) if isinstance(q, str) and q.strip()][:3]
-    except Exception:
+        response_text = r["choices"][0]["message"]["content"]
+        queries = json.loads(response_text[response_text.index("["):response_text.rindex("]") + 1])
+        queries = [q.strip() for q in queries if isinstance(q, str) and q.strip()][:3]
+    except (ValueError, TypeError, KeyError, IndexError):
         queries = []
     if not queries:
         queries = ["person", "action", "sports"]
@@ -341,7 +331,17 @@ def locate_visual(question, video_path, avis_dir, workdir, dur, title=""):
     hits = []
     for q in queries[:3]:
         for ts, sc in clip_search(avis_dir, q, 3):
-            hits.append((ts, sc, q))
+            try:
+                if isinstance(ts, str) and ":" in ts:
+                    seconds = 0.0
+                    for part in ts.split(":"):
+                        seconds = seconds * 60 + float(part)
+                else:
+                    seconds = float(ts)
+                if 0 <= seconds <= dur:
+                    hits.append((seconds, sc, q))
+            except (TypeError, ValueError):
+                continue
     if not hits:
         return [], "visual", "CLIP 无命中"
     # 4. 聚合窗口：命中帧 ±12s，相邻合并

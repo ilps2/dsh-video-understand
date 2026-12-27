@@ -92,6 +92,7 @@ def probe(video_path: Path) -> dict:
         "duration": dur,
         "width": w, "height": h,
         "fps": fps, "codec": codec,
+        "has_audio": any(stream["codec_type"] == "audio" for stream in info["streams"]),
         "orientation": orient,
         "format": fmt,
     }
@@ -103,6 +104,42 @@ def auto_fps(source_fps: float, duration_sec: float) -> int:
     elif duration_sec < 480:     return min(int(source_fps), 8)
     elif duration_sec < 1200:    return 5
     else:                         return 3
+
+
+def read_scene_rows(csv_path):
+    """Read numeric seconds rather than row offsets, including old pandas headers."""
+    import csv
+    p = Path(csv_path)
+    if not p.is_file():
+        return []
+    rows = []
+    explicit = False
+    with p.open(encoding="utf-8", newline="") as f:
+        for row in csv.reader(f):
+            if len(row) < 2:
+                continue
+            try:
+                sec = int(row[0])
+            except ValueError:
+                explicit = len(row) >= 3 and row[2].strip() == "boundary"
+                continue
+            boundary = (len(row) >= 3 and row[2].strip() == "1") if explicit else None
+            rows.append((sec, row[1].strip(), boundary))
+    return sorted(rows)
+
+
+def scene_boundaries_from_csv(csv_path, min_gap: int = 2) -> set:
+    """Use explicit cut marks; old two-column caches get an approximate fallback."""
+    rows = read_scene_rows(csv_path)
+    if any(boundary is not None for _, _, boundary in rows):
+        raw = [sec for sec, _, boundary in rows if boundary]
+    else:
+        raw = [sec for (sec, label, _), (_, prev, _) in zip(rows[1:], rows) if label != prev]
+    bounds = []
+    for sec in raw:
+        if not bounds or sec - bounds[-1] >= min_gap:
+            bounds.append(sec)
+    return set(bounds)
 
 
 # ── CLIP Semantic Indexing ─────────────────────────────────────────
@@ -141,7 +178,8 @@ def extract_clip_embeddings(video_path: Path, avis_dir: Path,
     clip_path = avis_dir / "clip.npz"
     meta_path = avis_dir / "clip_meta.json"
     
-    if clip_path.exists() and meta_path.exists():
+    from cache_content import valid_clip_index
+    if valid_clip_index(avis_dir):
         print("  Using existing CLIP embeddings")
         emb = np.load(clip_path)["embeddings"]
         with open(meta_path, encoding="utf-8") as f:
@@ -173,11 +211,12 @@ def extract_clip_embeddings(video_path: Path, avis_dir: Path,
     dur = float(json.loads(r.stdout)["format"]["duration"])
     
     # Extract keyframes
-    timestamps = list(range(0, min(int(dur), max_frames * clip_every), clip_every))
+    timestamps = list(range(0, min(max(1, int(dur)), max_frames * clip_every), clip_every))
     if len(timestamps) > max_frames:
         timestamps = timestamps[:max_frames]
     
     embeddings = []
+    valid_timestamps = []
     batch_size = 16
     tmpdir = Path(tempfile.mkdtemp(prefix="avis_clip_"))
     
@@ -195,6 +234,7 @@ def extract_clip_embeddings(video_path: Path, avis_dir: Path,
                     capture_output=True, encoding="utf-8", errors="replace")
                 if frame_path.exists():
                     frames.append(Image.open(frame_path).convert("RGB"))
+                    valid_timestamps.append(ts)
             
             if frames:
                 inputs = processor(images=frames, return_tensors="pt", padding=True)
@@ -213,6 +253,9 @@ def extract_clip_embeddings(video_path: Path, avis_dir: Path,
         shutil.rmtree(tmpdir, ignore_errors=True)
     
     emb_arr = np.array(embeddings, dtype=np.float32)
+    if emb_arr.ndim != 2 or not len(emb_arr) or len(emb_arr) != len(valid_timestamps):
+        return None, None
+    timestamps = valid_timestamps
     np.savez_compressed(clip_path, embeddings=emb_arr)
     
     with open(meta_path, "w", encoding="utf-8") as f:
@@ -904,23 +947,17 @@ def build_fused_prompt(avis_dir: Path, with_tracks: bool = True) -> str:
     # Scenes
     sc_path = avis_dir / "scenes.csv"
     if sc_path.exists():
-        rows = [l.strip() for l in sc_path.read_text(encoding="utf-8").splitlines()
-                if l.strip() and not l.strip().lower().startswith("sec,")]
+        rows = read_scene_rows(sc_path)
         if rows:
-            # rows = "sec,scene" per-second labels → real boundaries + distribution
             import collections
-            labels = [r.split(",")[1].strip() for r in rows if "," in r]
+            labels = [label for _, label, _ in rows]
             dist = collections.Counter(labels)
             dist_s = ", ".join(f"{k} {v/len(labels)*100:.0f}%" for k, v in dist.most_common())
-            # boundary = scene changes, merged if < min_gap(2s) — mirrors SceneClassifier.boundaries
-            bounds = []
-            for i in range(1, len(labels)):
-                if labels[i] != labels[i - 1]:
-                    if not bounds or i - bounds[-1] >= 2:
-                        bounds.append(i)
+            # boundary = scene changes, merged if < min_gap(2s)
+            bounds = sorted(scene_boundaries_from_csv(sc_path, min_gap=2))
             bstr = ", ".join(f"{t}s" for t in bounds[:15]) + ("…" if len(bounds) > 15 else "")
             parts.append("## 结构（场景分类，逐秒标签）")
-            parts.append(f"- 时长 {len(labels)}s | **{len(bounds)} 个场景边界** @ {bstr or '无'}")
+            parts.append(f"- 时长 {dur:.0f}s | **{len(bounds)} 个场景边界** @ {bstr or '无'}")
             parts.append(f"- 场景分布: {dist_s}")
             parts.append("")
 
@@ -984,6 +1021,7 @@ def encode_video(video_path: Path, output_dir: Path = None,
     else:
         avis_dir = Path(output_dir) / f"{video.stem}_avis"
     avis_dir.mkdir(parents=True, exist_ok=True)
+    (avis_dir / "avis.json").unlink(missing_ok=True)
 
     print(f"╔{'═' * 55}")
     print(f"║ AVIS encode: {video.name}")
@@ -1024,9 +1062,14 @@ def encode_video(video_path: Path, output_dir: Path = None,
     # --- Step 3: ASR ---
     transcript_path = avis_dir / "transcript.jsonl"
     print("\n[3/6] Transcribing audio...")
+    asr_device = "auto" if device in ("mps", "auto") else device
     if skip_asr and transcript_path.exists():
         print(f"  Using existing {transcript_path}")
+    elif not meta["has_audio"]:
+        transcript_path.write_text("", encoding="utf-8")
+        print("  No audio track: empty transcript")
     else:
+        transcript_path.unlink(missing_ok=True)
         # 根据 asr_backend 选择 ASR 后端
         if asr_backend == "sensevoice":
             # 使用 SenseVoice ASR
@@ -1055,13 +1098,13 @@ def encode_video(video_path: Path, output_dir: Path = None,
     print(f"  {n_segs} segments")
 
     # ASR empty → retry with a larger model once (tiny/base 对嘈杂/音乐背景人声可能 0 段)
-    if n_segs == 0 and asr_model != "small":
+    if meta["has_audio"] and not skip_asr and n_segs == 0 and asr_model != "small":
         retry_model = {"tiny": "base", "base": "small"}.get(asr_model, "small")
         print(f"  ⚠ ASR empty with {asr_model} — retrying with {retry_model}...")
         r = run([sys.executable, str(BASE / "livestream-highlight" / "asr.py"),
                  "--video", str(video), "--out", str(transcript_path),
                  "--model", retry_model, "--device", asr_device], desc="ASR retry", timeout=1200)
-        if transcript_path.exists():
+        if r.returncode == 0 and transcript_path.exists():
             segs = [json.loads(l) for l in open(transcript_path, encoding="utf-8")]
             n_segs = len(segs)
             asr_model = retry_model  # manifest 记录实际生效模型
@@ -1086,31 +1129,31 @@ def encode_video(video_path: Path, output_dir: Path = None,
 
     # --- Step 4: Scene classification ---
     scenes_path = avis_dir / "scenes.csv"
+    scenes_path.unlink(missing_ok=True)
     n_boundaries = 0
     print("\n[4/6] Classifying scenes...")
-    if has_mv:
-        from scene_classifier import SceneClassifier
-        sc = SceneClassifier(str(mv_path))
-        sc.classify(orientation=orient)
-        scene_w = sc.weights(format_type=fmt)
-        # Trim/pad
-        if len(scene_w) > int(dur) + 1:
-            scene_w = scene_w[:int(dur) + 1]
-        elif len(scene_w) < int(dur) + 1:
-            import numpy as np
-            pad = np.ones(int(dur) + 1 - len(scene_w)) * 0.8
-            scene_w = np.concatenate([scene_w, pad])
-        vbound = set(sc.boundaries(min_gap=1))
-        n_boundaries = len(vbound)
-        # Save scenes CSV
-        ss = sc.per_second()
-        ss.to_csv(scenes_path, header=["scene"])
-        print(f"  Scenes: {dict(ss.value_counts())} | {n_boundaries} boundaries")
-    else:
-        import numpy as np
-        scene_w = np.ones(int(dur) + 1) * 0.8
-        vbound = set()
-        print("  No MV — using uniform weights")
+    import numpy as np
+    n_secs = int(dur) + 1
+    scene_w = np.ones(n_secs) * 0.8
+    try:
+        from scene_classifier import analyze_scenes, write_scenes_csv
+        # 场景信号基于视频本身（MV 只影响抽帧策略，不再是前提条件）
+        info = analyze_scenes(str(video))
+        if info["labels"]:
+            write_scenes_csv(info["labels"], scenes_path, duration=dur, boundaries=info["boundaries"])
+            w = info["weights"]
+            if len(w) > n_secs:
+                w = w[:n_secs]
+            elif len(w) < n_secs:
+                w = np.concatenate([w, np.ones(n_secs - len(w)) * 0.8])
+            scene_w = w
+            # 与信息层口径一致（间隔 < 2s 的边界合并成一个）
+            n_boundaries = len(scene_boundaries_from_csv(scenes_path, min_gap=2))
+            print(f"  Scenes: {info['distribution']} | {n_boundaries} boundaries")
+        else:
+            print("  No scene labels — using uniform weights")
+    except Exception as e:
+        print(f"  ⚠ Scene classification failed — using uniform weights: {e}")
 
     # --- Step 5: Scoring ---
     timeline_path = avis_dir / "timeline.csv"
@@ -1310,12 +1353,15 @@ def clip_from_avis(avis_dir: Path, max_clips: int = 3,
     score = tl["score"].to_numpy()
 
     # Visual boundaries
-    vbound = set()
-    if has_mv:
-        from scene_classifier import SceneClassifier
-        sc = SceneClassifier(str(mv_path))
-        sc.classify(orientation=orient)
-        vbound = set(sc.boundaries(min_gap=1))
+    scenes_path = avis_dir / "scenes.csv"
+    vbound = scene_boundaries_from_csv(scenes_path, min_gap=2)
+    if not vbound and not scenes_path.exists():
+        # 老 AVIS 目录没有 scenes.csv：现算一次边界（不阻断 clip）
+        try:
+            from scene_classifier import detect_scene_boundaries
+            vbound = {int(round(b)) for b in detect_scene_boundaries(str(video_path), min_gap=2)}
+        except Exception as e:
+            print(f"  ⚠ 场景边界检测失败，clip 不做视觉吸附: {e}")
 
     # --- Scoring ---
     threshold = 1.0
