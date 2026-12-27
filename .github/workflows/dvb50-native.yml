@@ -1,0 +1,42 @@
+name: AVIS Hybrid vs Qwen native video (one-time)
+on:
+  push:
+    branches: [benchmark/dvb50-native]
+    paths: ['.github/dvb50-native-request.txt']
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install local benchmark dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r engine/requirements.txt pytest
+      - name: Offline tests and generate fresh private 50-clip dataset
+        run: |
+          python -m pytest -q test/test_hybrid_agent.py
+          python experiments/native_dvb/generate.py --out "$RUNNER_TEMP/dvb-native" --workers 3
+          python experiments/native_dvb/run.py --dataset "$RUNNER_TEMP/dvb-native" --out "$RUNNER_TEMP/dvb-native-results"
+      - name: Execute authorized blind paired benchmark once
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_DVB_BENCHMARK }}
+          DASHSCOPE_BASE_URL: ${{ secrets.DASHSCOPE_DVB_BASE_URL }}
+        run: python experiments/native_dvb/run.py --dataset "$RUNNER_TEMP/dvb-native" --out "$RUNNER_TEMP/dvb-native-results" --run --budget-cny 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-hybrid-native-results
+          path: ${{ runner.temp }}/dvb-native-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
