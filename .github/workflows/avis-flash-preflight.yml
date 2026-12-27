@@ -47,3 +47,4 @@ jobs:
               print("Inference readiness endpoint status:", status)
               print("Account API generation available:", readiness.get("is_available") is True)
           PY
+# Revalidate updated temporary credential; no generation.
