@@ -1,0 +1,44 @@
+name: AVIS Atlas-first Hybrid one-time blind comparison
+on:
+  push:
+    branches: [benchmark/dvb50-atlas-first-hybrid]
+    paths: ['.github/dvb50-fusion-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare separate minimal runtimes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r engine/requirements-lite.txt Pillow
+          python -m venv "$RUNNER_TEMP/lite-env"
+          "$RUNNER_TEMP/lite-env/bin/python" -m pip install -r engine/requirements-lite.txt pytest
+          "$RUNNER_TEMP/lite-env/bin/python" -m pytest -q test/test_event_index.py test/test_hybrid_agent.py
+          "$RUNNER_TEMP/lite-env/bin/python" -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('PIL','cv2','faster_whisper','torch','transformers','ultralytics'))"
+      - name: Generate fresh blind videos and verify
+        run: |
+          python experiments/lite_compare/generate.py --out "$RUNNER_TEMP/dvb-fusion" --workers 3
+          python experiments/atlas_first_hybrid/test_fusion.py "$RUNNER_TEMP/dvb-fusion/videos/DVB001.mp4" "$(ffprobe -v error -show_entries format=duration -of default=nk=1:nw=1 "$RUNNER_TEMP/dvb-fusion/videos/DVB001.mp4")"
+          python experiments/atlas_first_hybrid/run_fusion_compare.py --dataset "$RUNNER_TEMP/dvb-fusion" --out "$RUNNER_TEMP/dvb-fusion-results" --lite-python "$RUNNER_TEMP/lite-env/bin/python"
+      - name: Run authorized comparison
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/atlas_first_hybrid/run_fusion_compare.py --dataset "$RUNNER_TEMP/dvb-fusion" --out "$RUNNER_TEMP/dvb-fusion-results" --lite-python "$RUNNER_TEMP/lite-env/bin/python" --run --budget-cny 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-atlas-first-results
+          path: ${{ runner.temp }}/dvb-fusion-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
