@@ -433,9 +433,13 @@ def main():
                       help="实验性低成本初筛 + 本地关键变化定位 + 按需补帧（官方 Flash）")
     mode.add_argument("--evidence-agent", action="store_true",
                     help="实验性 DeepSeek Flash 证据 Agent（主动本地取证、按需看图）")
+    ap.add_argument("--hybrid-asr", action="store_true",
+                    help="为 Hybrid 明确启用可选本地 ASR（可能需要下载语音模型）")
     ap.add_argument("--legacy-baseline", action="store_true",
                     help="仅用于对照旧版动态问答（需要显式 remote_visual）")
     args = ap.parse_args()
+    if args.hybrid_asr and not args.hybrid:
+        ap.error("--hybrid-asr requires --hybrid")
     if args.legacy_baseline and (args.evidence_agent or args.hybrid or args.privacy_mode != "remote_visual"):
         ap.error("--legacy-baseline requires explicit --privacy-mode remote_visual and cannot combine with --evidence-agent or --hybrid")
     args.privacy_mode = args.privacy_mode or ("remote_visual" if args.level != "l0" else "remote_answer")
@@ -466,6 +470,7 @@ def main():
             "budget_cny": args.budget_cny,
             "evidence_agent": args.evidence_agent,
             "hybrid": args.hybrid,
+            "hybrid_asr": args.hybrid_asr,
         }
 
         ctx = create_context_from_request(request)

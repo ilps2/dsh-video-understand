@@ -21,6 +21,7 @@ const PLUGIN_ROOT = path.join(__dirname, '..')
 const IS_WIN = process.platform === 'win32'
 const JSON_MODE = process.argv.includes('--json')
 const FIX_MODE = process.argv.includes('--fix')
+const LITE_MODE = process.argv.includes('--lite')
 
 // ---------------------------------------------------------------- helpers
 
@@ -75,7 +76,7 @@ function detectPython() {
 if (FIX_MODE) {
   console.log('🔧 自动修复中：创建隔离环境并安装核心依赖…')
   try {
-    const py = await ensurePythonEnv({ log: (m) => console.log(`   ${m}`) })
+    const py = await ensurePythonEnv({ profile: LITE_MODE ? "lite" : "full", log: (m) => console.log(`   ${m}`) })
     console.log(`✅ Python 环境就绪: ${py}\n`)
   } catch (error) {
     console.error(`❌ 自动修复失败: ${error.message}`)
@@ -102,16 +103,19 @@ const ffmpegPath = which('ffmpeg')
 report('ffmpeg', CORE, !!ffmpegPath, ffmpegPath ? `ffmpeg 可用` : 'ffmpeg 未安装（ASR/抽帧必需）',
   IS_WIN ? 'winget install ffmpeg' : process.platform === 'darwin' ? 'brew install ffmpeg' : 'sudo apt install ffmpeg')
 
+const ffprobePath = which('ffprobe')
+report('ffprobe', CORE, !!ffprobePath, ffprobePath ? 'ffprobe 可用' : 'ffprobe 未安装', '安装包含 ffprobe 的 FFmpeg 发行版')
+
 // 3. yt-dlp（B站下载）
 const ytdlpPath = which('yt-dlp')
 const ytdlpPy = py ? pyImport(py.python, 'yt_dlp') : { ok: false }
 const ytdlpOk = !!ytdlpPath || ytdlpPy.ok
-report('yt-dlp', CORE, ytdlpOk, ytdlpOk ? `yt-dlp 可用` : 'yt-dlp 未安装（B站视频下载必需）',
+report('yt-dlp', LITE_MODE ? OPTIONAL : CORE, ytdlpOk, ytdlpOk ? `yt-dlp 可用` : 'yt-dlp 未安装（B站视频下载必需）',
   py ? `${py.python} -m pip install yt-dlp` : 'pip install yt-dlp')
 
 // 4. pip 依赖（在检测到的 Python 里）
 const PIP_MIRROR = '-i https://pypi.tuna.tsinghua.edu.cn/simple'
-const coreMods = [
+const coreMods = LITE_MODE ? [{mod:'numpy',pip:'numpy'},{mod:'xxhash',pip:'xxhash'}] : [
   { mod: 'faster_whisper', pip: 'faster-whisper' },
   { mod: 'cv2', pip: 'opencv-python-headless' },
   // scene_classifier imports pandas for its weight table; without it the encode stage
@@ -130,7 +134,7 @@ if (py) {
     if (!r.ok) missingCore.push(m.pip)
   }
   report('pip-core', CORE, missingCore.length === 0,
-    missingCore.length === 0 ? 'L0 核心依赖齐全（faster-whisper / opencv / pandas）' : `缺少核心依赖: ${missingCore.join(', ')}`,
+    missingCore.length === 0 ? (LITE_MODE ? '轻量视觉依赖齐全（NumPy / xxhash）' : 'L0 核心依赖齐全（faster-whisper / opencv / pandas）') : `缺少核心依赖: ${missingCore.join(', ')}`,
     missingCore.length ? `${py.python} -m pip install ${missingCore.join(' ')} ${PIP_MIRROR}` : null)
 
   const missingLayer = layerMods.filter((m) => !pyImport(py.python, m.mod).ok).map((m) => m.pip)
@@ -159,7 +163,7 @@ const whisperCached = existsSync(hfCache) && (() => {
   try { return execFileSync('ls', [path.join(hfCache, 'hub')], { encoding: 'utf8' }).includes('faster-whisper') } catch { return false }
 })()
 report('models', OPTIONAL, whisperCached,
-  whisperCached ? 'ASR 模型已缓存' : '模型未缓存 — 首次运行将自动下载（已内置 hf-mirror 国内镜像）',
+  whisperCached ? 'ASR 模型已缓存' : LITE_MODE ? 'ASR 模型未安装（轻量模式不需要）' : '模型未缓存 — 首次运行将自动下载（已内置 hf-mirror 国内镜像）',
   whisperCached ? null : `预热: ${py ? py.python : 'python3'} ${path.join(PLUGIN_ROOT, 'engine', 'livestream-highlight', 'asr.py')} --help`)
 
 // ---------------------------------------------------------------- summary

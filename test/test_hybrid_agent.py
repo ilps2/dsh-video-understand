@@ -144,7 +144,7 @@ def test_visual_fast_path_skips_asr_but_mixed_does_not(tmp_path,monkeypatch):
     ctx=make_context(tmp_path,["What color is the screen?"],level="l2",privacy_mode="remote_visual")
     p.run_pipeline(ctx)
     assert not called and ctx.avis["metadata"]["hybrid_asr_skipped"]
-    ctx=make_context(tmp_path,["What color is the screen?","What color does the narrator say?"],level="l2",privacy_mode="remote_visual")
+    ctx=make_context(tmp_path,["What color is the screen?","What color does the narrator say?"],level="l2",privacy_mode="remote_visual",hybrid_asr=True)
     p.run_pipeline(ctx)
     assert len(called)==2
 
@@ -181,3 +181,35 @@ def test_ignore_narration_bypasses_asr():
     assert vision_only("What color is the large disk actually shown on screen, ignoring the narration?")
     assert not vision_only("What color does the narrator say regardless of the screen?")
     assert not vision_only("What color is on the screen, and what does the speaker say?")
+
+def test_crop_ocr_review_is_local_and_bounded(tmp_path):
+    ctx=make_context(tmp_path,["Read the exact code on the label"],level="l2",privacy_mode="remote_visual")
+    calls=[]
+    def transport(body,*_):
+        calls.append(body);ids=frame_ids(body)
+        assert ids
+        if len(calls)==1:
+            r=answer(1,ids[:1],more=True)
+            r.update({"region":[.2,.2,.6,.6],"seek_times":[1.0]})
+            return reply([r])
+        content=body["messages"][-1]["content"]
+        assert any(x["type"]=="text" and "Crop region" in x["text"] for x in content)
+        return reply([answer(1,ids[:1],"ABC")])
+    agent=HybridAgent(ctx,config=CONFIG,transport=transport)
+    assert agent.run()
+    assert ctx.avis["answers"][0]["answer"]=="ABC"
+    assert agent.sent_frames<=24
+
+def test_pure_audio_without_optional_asr_does_not_call_provider(tmp_path):
+    ctx=make_context(tmp_path,["What did the narrator say?"],level="l2",privacy_mode="remote_visual")
+    ctx.avis["transcript"]=[]
+    agent=HybridAgent(ctx,config=CONFIG,transport=lambda *_:pytest.fail("no evidence should not call API"))
+    assert agent.run()
+    assert ctx.avis["answers"][0]["answer_status"]=="insufficient_evidence"
+    assert agent.meter.calls==0
+
+def test_brief_static_fact_does_not_force_two_evidence_ids():
+    from engine.hybrid_agent import sequence_required
+    assert not sequence_required("What color is the briefly appearing diamond?")
+    assert sequence_required("At what second does the diamond first appear?")
+    assert sequence_required("How many disks cross the line?")

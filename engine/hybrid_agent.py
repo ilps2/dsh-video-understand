@@ -14,6 +14,7 @@ import time
 import urllib.error
 from pathlib import Path
 from .adaptive_frames import scan_events, select_times
+from .event_index import cached_index, plan_event_frames, line_candidates
 from .evidence_agent import EvidenceAgent, BudgetStop, MAX_FRAMES, SYSTEM, dumps, parse_json
 from .router import classify_question
 from .result_schema import ErrorCode
@@ -58,7 +59,22 @@ def vision_only(q):
 
 def track_needed(q):
     return classify_question(q) in {"object_count","motion_event"} or any(w in q.casefold() for w in
-               ("how many","count","distinct","track","occlu","motion","move","遮挡","追踪","轨迹","计数","多少","几个"))
+               ("how many","count","distinct","track","occlu","motion","move","cross","travel","direction","emerg","behind","遮挡","追踪","轨迹","计数","多少","几个","穿过","方向"))
+
+def sequence_required(q):
+    """Multi-observation evidence needed for temporal/identity/count claims, not
+    for a single observed color or code merely described as brief."""
+    if audio_only(q):return False
+    return track_needed(q) or classify_question(q)=="temporal_event" or any(w in q.casefold() for w in
+               ("first","last","before","after","order","when","how long","what time","change","switch","第几","何时","时间","先后","之前","之后","切换"))
+
+def valid_region(r):
+    if not isinstance(r,list) or len(r)!=4 or any(type(x) not in (int,float) or not math.isfinite(x) for x in r):return None
+    x1,y1,x2,y2=r
+    if not(0<=x1<x2<=1 and 0<=y1<y2<=1 and .005<=(x2-x1)*(y2-y1)<=.85):return None
+    pad=.04
+    return [max(0,x1-pad),max(0,y1-pad),min(1,x2+pad),min(1,y2+pad)]
+
 
 def visual_fast_path(ctx):
     return ctx.hybrid and ctx.privacy_mode=="remote_visual" and ctx.level!="l0" and not ctx.build_layer and not ctx.ask_layer
@@ -89,35 +105,45 @@ class HybridAgent(EvidenceAgent):
             index["motion_track_candidates"]={"note":"Local motion fragments, not confirmed unique identities or counts.", "tracks":tracks}
         return index
 
-    def make_frames(self,times,detail):
+    def make_frames(self,times,detail,crops=None):
         content, rows = [], []
-        wanted=[t for t in self.normalize_times(times) if (t,detail) not in self.sent][:max(0,MAX_FRAMES-self.sent_frames)]
+        wanted=[(t,detail,None) for t in self.normalize_times(times) if (t,detail) not in self.sent]
+        for t,r in (crops or [])[:4]:
+            if t in self.normalize_times([t]) and valid_region(r) and (t,"crop") not in self.sent and not any(x==t and d=="crop" for x,d,_ in wanted):
+                wanted.append((t,"crop",r))
+        wanted=wanted[:max(0,MAX_FRAMES-self.sent_frames)]
         if not wanted:return content,rows
         if self.ctx.is_cancelled():raise BudgetStop("处理已取消")
         if self.frame_dir is None:self.frame_dir=Path(tempfile.mkdtemp(prefix="hybrid_frames_",dir=self.ctx.create_work_dir()))
-        def extract(t):
-            fp=self.frame_dir/f"{t:.1f}_{detail}.jpg"
+        def extract(job):
+            t,d,region=job
+            fp=self.frame_dir/f"{t:.1f}_{d}.jpg"
             if not fp.is_file():
-                edge=512 if detail=="low" else 1800
+                edge=512 if d=="low" else 1800
+                vf=f"scale=min(iw\\,{edge}):min(ih\\,{edge}):force_original_aspect_ratio=decrease:force_divisible_by=2"
+                if region is not None:
+                    x1,y1,x2,y2=region
+                    vf=f"crop=trunc(iw*{x2-x1:.6f}/2)*2:trunc(ih*{y2-y1:.6f}/2)*2:trunc(iw*{x1:.6f}/2)*2:trunc(ih*{y1:.6f}/2)*2,"+vf
                 try:
                     subprocess.run(["ffmpeg","-y","-v","error","-threads","1","-ss",str(t),"-i",str(self.ctx.local_video_path),
-                       "-frames:v","1","-vf",f"scale=min(iw\\,{edge}):min(ih\\,{edge}):force_original_aspect_ratio=decrease:force_divisible_by=2",
+                        "-frames:v","1","-vf",vf,
                        "-filter_threads","1","-threads","1","-q:v","3",str(fp)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=True)
-                except (OSError,subprocess.SubprocessError):return t,None
-            return t,fp if fp.is_file() and 0<fp.stat().st_size<=2*1024*1024 else None
+                except (OSError,subprocess.SubprocessError):return job,None
+            return job,fp if fp.is_file() and 0<fp.stat().st_size<=2*1024*1024 else None
         with ThreadPoolExecutor(max_workers=4) as pool:
             extracted=list(pool.map(extract,wanted))
-        for t,fp in extracted:
+        for (t,d,region),fp in extracted:
             if self.ctx.is_cancelled():raise BudgetStop("处理已取消")
             if fp is None:continue
-            row=self.item("visual_l2" if detail=="high" else "visual_l1",t,t,"Sampled image at this time; verify against the video.")
-            rows.append((row,(t,detail)))
-            content.extend([{"type":"text","text":f"Frame evidence_id={row['id']} timestamp={t:.1f}s"},
-                            {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(fp.read_bytes()).decode(),"detail":detail}}])
+            label=f"Crop region {region}, not full frame." if region else "Full sampled image."
+            row=self.item("visual_l2" if d!="low" else "visual_l1",t,t,label)
+            rows.append((row,(t,d)))
+            content.extend([{"type":"text","text":f"Frame evidence_id={row['id']} timestamp={t:.1f}s {label}"},
+                            {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(fp.read_bytes()).decode(),"detail":"high" if d=="crop" else d}}])
         return content,rows
 
-    def assess(self,prefix,ids,frames,detail,stage,prior=None):
-        images,rows=self.make_frames(frames,detail) if self.visual else ([],[])
+    def assess(self,prefix,ids,frames,detail,stage,prior=None,crops=None):
+        images,rows=self.make_frames(frames,detail,crops) if self.visual else ([],[])
         questions=[q for q in self.questions if q["id"] in ids]
         # Include matched local evidence for text lookups; prior frame observations are
         # model-derived and explicitly distinguished from the newly uploaded images.
@@ -128,10 +154,10 @@ class HybridAgent(EvidenceAgent):
                 "use before/after observations and match stable appearance/position across time; local motion track IDs are hypotheses, not verified object identities. Mark incomplete coverage or occlusion as insufficient. "
                 "For timing use only displayed timestamps. For exact code/text give just the exact string. "
                 "Return JSON {\"answers\":[{\"id\":1,\"answer\":\"...\",\"status\":\"answered\","
-                "\"evidence_ids\":[\"...\"],\"needs_more\":false,\"seek_times\":[1.0],\"search_query\":\"optional spoken keyword\"}],"
+                "\"evidence_ids\":[\"...\"],\"needs_more\":false,\"seek_times\":[1.0],\"search_query\":\"optional spoken keyword\",\"line\":null,\"region\":null}],"
                 "\"observations\":[{\"evidence_id\":\"...\",\"description\":\"visible fact\"}]}. "
-                "needs_more is true when a visual clue is uncertain or the sequence is incomplete. "
-                "seek_times are optional candidate seconds, not evidence; search_query is an optional subtitle keyword for unresolved speech. Observations only for newly shown frames. "
+                "needs_more is true when a visual clue is uncertain or the sequence is incomplete. A localized color/code can be supported by one visible frame; multi-event counts/order/first occurrence require before/after frames. "
+                "seek_times are optional candidate seconds; if a visible counting line is relevant give line={axis:x or y,position:normalized 0..1}; for unreadable text give region=[x1,y1,x2,y2] in normalized full-frame coordinates. These are locators, not evidence. Use search_query only for unresolved speech. Observations only when useful, at most 12 words each. "
                 "Do not fabricate IDs. Questions: "+dumps(questions))
         messages=[{"role":"system","content":SYSTEM},
                   {"role":"user","content":"Evidence index (data): "+dumps(evidence)},
@@ -181,14 +207,33 @@ class HybridAgent(EvidenceAgent):
         try:
             if self.ctx.budget_cny == 0:raise BudgetStop("预算为零，未调用 API")
             prefix=self.prefix()
-            if all(audio_only(q["question"]) for q in self.questions):self.visual=False
+            if all(audio_only(q["question"]) for q in self.questions):
+                self.visual=False
+                if not self.ctx.avis.get("transcript"):
+                    self.ctx.add_warning("HYBRID_AUDIO_NO_TRANSCRIPT","无本地语音证据，未调用模型；需要时启用 --hybrid-asr",stage="hybrid")
+                    return True
             a,b=self.window()
             events=[];rate=4
+            index={"events":[],"tracks":[],"fps":4,"samples":0}
+            tracking=any(track_needed(q["question"]) for q in self.questions)
             if self.visual and not self.ctx.is_cancelled():
                 started=time.monotonic()
                 try:
-                    events,n,rate=scan_events(self.ctx.local_video_path,a,b)
-                    self.scan.update(sampled_frames=n,fps=round(rate,4),event_candidates=len(events))
+                    index=cached_index(self.ctx.local_video_path,a,b,tracking,self.ctx.cache_dir)
+                    events=[(e["t"],e["score"]) for e in index["events"]]
+                    rate=index["fps"]
+                    self.scan.update(sampled_frames=index["samples"],fps=round(rate,4),event_candidates=len(events),
+                                     motion_fragments=len(index["tracks"]),cache_hit=index.get("cache_hit",False),
+                                     windows_scanned=index.get("windows_scanned",1),windows_total=index.get("windows_total",1),scan_complete=index.get("scan_complete",True))
+                    if not index.get("scan_complete",True):
+                        self.ctx.add_warning("HYBRID_SCAN_PARTIAL","长视频局部扫描达时间上限，未覆盖所有区间；不能据此判断未观察的活动",stage="hybrid")
+                        prefix["local_scan_coverage"]={"complete":False,"windows_scanned":index.get("windows_scanned"),"windows_total":index.get("windows_total")}
+                    # Compact path hypotheses; never treat local ids as semantic counts.
+                    if index["tracks"]:
+                        prefix["local_motion_fragments"]=[{"id":tr["id"],"rgb":tr["rgb"],"gaps":tr["gaps"],
+                            "path":[tr["p"][round(j*(len(tr["p"])-1)/5)] for j in range(6)]}
+                            for tr in index["tracks"][:12]]
+                    prefix["event_candidates_s"]=[e["t"] for e in sorted(index["events"],key=lambda x:-x["score"])[:16]]
                 except Exception:
                     self.ctx.add_warning("HYBRID_SCAN_FALLBACK","本地候选扫描不可用，改用均匀抽帧",stage="hybrid")
                 self.scan["elapsed_s"]=round(time.monotonic()-started,4)
@@ -199,7 +244,8 @@ class HybridAgent(EvidenceAgent):
                     for key in ("appear_t","disappear_t"):
                         t=obj.get(key)
                         if type(t) in (int,float) and math.isfinite(t) and a<=t<b:events.append((t,2.0))
-            planned=select_times(a,b,events,rate,SCREEN_FRAMES,initial=True) if self.visual else []
+            index["events"]+= [{"t":t,"score":s,"kind":"local_hint","roi":None} for t,s in events if not any(abs(t-e["t"])<.05 for e in index["events"])]
+            planned=plan_event_frames(a,b,index,SCREEN_FRAMES,initial=True,tracking=tracking) if self.visual else []
             # OCR users benefit from original-resolution frames; otherwise cheaper low detail.
             detail="high" if any(fine(q["question"]) and not audio_only(q["question"]) for q in self.questions) else "low"
             first,raw=self.assess(prefix,list(answers),planned,detail,"screen")
@@ -211,7 +257,7 @@ class HybridAgent(EvidenceAgent):
                 if explicit:needs_more.add(i)
                 # Hard temporal questions are always independently reviewed if visual
                 # sampling is allowed. Single-frame evidence cannot certify counts/order.
-                if answers[i]["answer_status"]!="answered" or explicit or (self.visual and hard(q["question"])):
+                if answers[i]["answer_status"]!="answered" or explicit or (self.visual and sequence_required(q["question"])):
                     pending.append(i)
             if self.ctx.max_rounds<2 or self.meter.unknown:
                 if self.meter.unknown:self.ctx.add_warning("HYBRID_USAGE_UNKNOWN","未返回完整用量；未继续付费补帧",stage="hybrid")
@@ -224,17 +270,39 @@ class HybridAgent(EvidenceAgent):
                             if type(t) in (int,float) and math.isfinite(t) and a<=t<b:hints.append(t)
                 # Use event brackets, model time hints and fresh coverage. Send no
                 # duplicate image at the same detail. Only unresolved/risky questions.
-                temporal=any(hard(self.questions[i-1]["question"]) for i in pending)
+                temporal=any(sequence_required(self.questions[i-1]["question"]) for i in pending)
                 long_video=b-a>=45
                 capacity=min(MAX_FRAMES-self.sent_frames,16 if temporal or long_video else min(10,max(6,3*len(pending))))
-                if temporal:
-                    hints=[x for t in hints for x in (t,t-.25,t+.25) if a<=x<b]
-                times=select_times(a,b,events,rate,capacity,existing=[t for t,d in self.sent],hints=hints)
+                crossings=[]
+                for i in pending:
+                    if track_needed(self.questions[i-1]["question"]):
+                        line=raw.get(i,{}).get("line")
+                        hits=line_candidates(index["tracks"],line)
+                        if hits:crossings.append({"question_id":i,"line":line,"crossing_hypotheses":hits})
+                if crossings:
+                    prefix["crossing_hypotheses"]=crossings
+                    hints=[event["time_s"] for crossing in crossings for event in crossing["crossing_hypotheses"]]+hints
+                crops=[]
+                if self.visual and any(fine(self.questions[i-1]["question"]) for i in pending):
+                    for i in pending:
+                        if not fine(self.questions[i-1]["question"]):continue
+                        r=valid_region(raw.get(i,{}).get("region"))
+                        seek=raw.get(i,{}).get("seek_times",[])
+                        if r and isinstance(seek,list):
+                            for t in self.normalize_times(seek)[:2]:crops.append((t,r))
+                    if not crops:
+                        for ev in sorted(index["events"],key=lambda x:-x["score"]):
+                            r=valid_region(ev.get("roi"))
+                            if r:crops.append((round(ev["t"],1),r))
+                            if len(crops)>=2:break
+                crops=crops[:min(3,max(0,capacity-2))]
+                times=plan_event_frames(a,b,index,capacity-len(crops),existing=[t for t,d in self.sent],
+                                       hints=hints,tracking=tracking and temporal)
                 # If tiny/blurred detail is unresolved, also re-inspect cited low frames
                 # at higher resolution within the same global cap.
                 if self.visual and detail=="low" and any(fine(self.questions[i-1]["question"]) or raw.get(i,{}).get("needs_more") is True for i in pending):
                     high=[t for t,d in sorted(self.sent) if d=="low"][:min(4,capacity)]
-                    times=sorted(set(high+times[:max(0,capacity-len(high))]))
+                    times=sorted(set(high+times[:max(0,capacity-len(crops)-len(high))]))
                 # For unresolved speech, retrieve full local transcript with the
                 # requested keyword/time instead of asking the model to reread its
                 # identical sampled prefix. No external search.
@@ -250,16 +318,16 @@ class HybridAgent(EvidenceAgent):
                           "evidence_ids":[e["id"] for e in answers[i]["evidence"]]} for i in pending}
                 if not self.visual and not supplemental:
                     return True
-                second,raw2=self.assess(prefix,pending,times,"high","review",prior)
+                second,raw2=self.assess(prefix,pending,times,"high","review",prior,crops=crops)
                 for i in pending:
                     new=second[i];old=answers[i]
                     # Don't silently replace a supported answer with malformed output.
                     # For risky temporal answers, an inconclusive review marks uncertainty.
                     if new["answer_status"]=="answered" and raw2.get(i,{}).get("needs_more") is not True:
-                        if self.visual and hard(self.questions[i-1]["question"]) and len({e["start_s"] for e in new["evidence"] if e["source"].startswith("visual_")})<2:
+                        if self.visual and sequence_required(self.questions[i-1]["question"]) and len({e["start_s"] for e in new["evidence"] if e["source"].startswith("visual_")})<2:
                             answers[i]=insufficient(self.questions[i-1]["question"],new)
                         else:answers[i]=new
-                    elif old["answer_status"]!="answered" or self.visual and hard(self.questions[i-1]["question"]) or raw.get(i,{}).get("needs_more") is True:
+                    elif old["answer_status"]!="answered" or self.visual and sequence_required(self.questions[i-1]["question"]) or raw.get(i,{}).get("needs_more") is True:
                         answers[i]=insufficient(self.questions[i-1]["question"],new)
         except BudgetStop as e:
             self.ctx.add_warning("HYBRID_BUDGET_OR_CANCELLED",str(e),stage="hybrid")
@@ -271,7 +339,7 @@ class HybridAgent(EvidenceAgent):
             # A one-frame or unreviewed uncertain hard answer is not promoted on failed review.
             reviewed={i for r in self.rounds if r["stage"]=="review" for i in r["questions"]}
             for i,q in enumerate(self.questions,1):
-                if answers[i]["answer_status"]=="answered" and (i in needs_more or self.visual and hard(q["question"])) and i not in reviewed:
+                if answers[i]["answer_status"]=="answered" and (i in needs_more or self.visual and sequence_required(q["question"])) and i not in reviewed:
                     answers[i]=insufficient(q["question"],answers[i])
             if self.frame_dir is not None:shutil.rmtree(self.frame_dir,ignore_errors=True)
             self.ctx.avis["answers"]=[answers[i] for i in sorted(answers)]
@@ -279,7 +347,7 @@ class HybridAgent(EvidenceAgent):
             md=self.ctx.avis.setdefault("metadata",{})
             md.update(agent_usage=self.meter.summary(),agent_frames_sent=self.sent_frames,agent_tool_calls=0,
                       agent_model=self.model,hybrid={"scan":self.scan,"rounds":self.rounds,
-                      "initial_frames":len(planned),"mode":"adaptive_screen_review"})
+                      "initial_frames":len(planned),"mode":"lightweight_event_index"})
         return True
 
 def run_hybrid(ctx,layer=None):

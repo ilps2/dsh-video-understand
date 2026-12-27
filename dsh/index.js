@@ -71,6 +71,10 @@ const OUTPUT_SCHEMA = {
         evidence_sources: { type: 'array', items: { type: 'string' } },
         missing_evidence: { type: 'array', items: { type: 'string' } },
         frames_sent: { type: 'number' },
+        hybridAsr: {
+          type: 'boolean',
+          description: '仅 hybrid=true 时可选启用本地 ASR（可能需下载语音模型），默认 false',
+        },
         hybrid: { type: 'boolean' },
         video_profile: {
           type: 'object',
@@ -163,6 +167,10 @@ export function apply(ctx, config = {}) {
           type: 'boolean',
           description: '经用户同意后构建并缓存完整 base+CLIP 语义层供后续提问复用',
         },
+        hybridAsr: {
+          type: 'boolean',
+          description: '仅 hybrid=true 时可选启用本地 ASR（可能需下载语音模型），默认 false',
+        },
         hybrid: {
           type: 'boolean',
           description: '实验性两阶段自适应补帧（官方 DeepSeek Flash）；与 evidenceAgent 互斥，默认 false。视觉需 level=l1/l2 且 remote_visual',
@@ -220,9 +228,13 @@ export function apply(ctx, config = {}) {
         throw new Error(`${toolName} needs a non-empty "target" string.`)
       }
       const cliArgs = [args.target, '--json']
+      const urlInput = /^https?:\/\//i.test(args.target) || /^BV[0-9A-Za-z]{10}$/.test(args.target)
+      const liteProfile = args.hybridAsr === true ? (urlInput ? 'asr-url' : 'asr') : (urlInput ? 'lite-url' : 'lite')
       if (args.noDownload) cliArgs.push('--no-download')
       if (args.hybrid === true && args.evidenceAgent === true) throw new Error('hybrid 与 evidenceAgent 互斥')
+      if (args.hybridAsr === true && args.hybrid !== true) throw new Error('hybridAsr requires hybrid=true')
       if (args.hybrid === true) cliArgs.push('--hybrid')
+      if (args.hybridAsr === true) cliArgs.push('--hybrid-asr')
       if (args.evidenceAgent === true) cliArgs.push('--evidence-agent')
       if (args.buildLayer === true) cliArgs.push('--layer')
       if (args.privacyMode) cliArgs.push('--privacy-mode', args.privacyMode)
@@ -240,7 +252,7 @@ export function apply(ctx, config = {}) {
       let python = configuredPython
       if (!python) {
         try {
-          python = await ensurePythonEnv({ log: (m) => console.error(`[video-understand] ${m}`) })
+          python = await ensurePythonEnv({ profile: args.hybrid === true && args.buildLayer !== true && !['local_extract','fully_local'].includes(args.privacyMode) ? liteProfile : 'full', log: (m) => console.error(`[video-understand] ${m}`) })
         } catch (error) {
           throw new Error(`video_understand 环境准备失败: ${error.message}\n可运行 npx dsh-video-understand doctor 逐项排查。`)
         }

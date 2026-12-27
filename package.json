@@ -26,6 +26,9 @@
     "bin/",
     "dsh/",
     "engine/",
+    "!engine/models/**",
+    "!engine/**/__pycache__/**",
+    "!engine/**/*.pyc",
     "skills/",
     "cordis.patch.yml",
     "README.md"

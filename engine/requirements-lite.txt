@@ -1,0 +1,4 @@
+# AVIS lightweight local visual core. FFmpeg + FFprobe required separately.
+# No neural model runtime or downloaded weights.
+numpy>=1.24
+xxhash>=3.4

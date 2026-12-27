@@ -438,11 +438,11 @@ def build_avis(ctx: ProcessingContext) -> bool:
         fast_visual = False
         need_tracks = True
         if ctx.hybrid:
-            from .hybrid_agent import visual_fast_path, track_needed
-            fast_visual = visual_fast_path(ctx)
+            fast_visual = ctx.privacy_mode in ("remote_visual","remote_answer") and not ctx.build_layer and not ctx.ask_layer
             if fast_visual:
-                need_tracks = float(ctx.video_metadata.get("duration_s", 0) or 0) <= 120 and any(track_needed(q) for q in ctx.questions)
-                ctx.avis.setdefault("metadata", {})["hybrid_local"] = {"separate_scene_scan_skipped": True, "track_scan_enabled": need_tracks}
+                # Lightweight in-process event index replaces MOG2/YOLO and duplicate scans.
+                need_tracks = False
+                ctx.avis.setdefault("metadata", {})["hybrid_local"] = {"separate_scene_scan_skipped": True, "track_scan_enabled": need_tracks, "lightweight_tracking_in_index": True}
         # ── 1. classify 类型路由（免费信号，零模型成本，失败不阻断）──
         video_type = ctx.video_metadata.get("video_type")
         if not fast_visual and not video_type and ctx.local_video_path and os.path.exists(ctx.local_video_path):
@@ -1342,7 +1342,7 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
     # （Node 端据此提示用户可建完整层，之后任何问题秒答、更准）
     has_answers = bool(ctx.avis.get("answers"))
     layer_cached = _has_full_layer_cache(ctx)
-    suggest_layer = bool(has_answers and not layer_cached and ctx.level != "l0")
+    suggest_layer = bool(has_answers and not layer_cached and ctx.level != "l0" and not ctx.hybrid)
 
     # 路由分层信息（视频先验 + 问题意图 + 证据层次 + 升级路径）
     decision = ctx.avis.get("_routing", {})

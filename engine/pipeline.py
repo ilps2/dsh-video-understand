@@ -64,7 +64,9 @@ def run_pipeline(ctx: ProcessingContext) -> Dict:
         skip_asr = False
         if ctx.hybrid:
             from .hybrid_agent import visual_fast_path, vision_only
-            skip_asr = visual_fast_path(ctx) and all(vision_only(q) for q in ctx.questions)
+            skip_asr = ctx.privacy_mode in ("remote_visual","remote_answer") and not ctx.build_layer and not ctx.ask_layer and (not ctx.hybrid_asr or all(vision_only(q) for q in ctx.questions))
+            if skip_asr and not all(vision_only(q) for q in ctx.questions):
+                ctx.add_warning("HYBRID_ASR_OPTIONAL", "轻量 Hybrid 不下载语音模型；需要语音证据时显式启用 --hybrid-asr", stage="transcribe")
         if skip_asr:
             ctx.avis.setdefault("metadata", {})["hybrid_asr_skipped"] = True
             ctx.avis.setdefault("transcript", [])

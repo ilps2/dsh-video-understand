@@ -32,6 +32,7 @@ class ProcessingContext:
     budget_cny: Optional[float] = None
     evidence_agent: bool = False
     hybrid: bool = False
+    hybrid_asr: bool = False
     
     # 工作目录
     work_dir: Optional[str] = None
@@ -159,4 +160,5 @@ def create_context_from_request(request: Dict) -> ProcessingContext:
         budget_cny=request.get("budget_cny"),
         evidence_agent=bool(request.get("evidence_agent", False)),
         hybrid=bool(request.get("hybrid", False)),
+        hybrid_asr=bool(request.get("hybrid_asr", False)),
     )
