@@ -81,28 +81,31 @@ def grade_tiers(gold,preds):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for name in ("dataset","out","old-root","new-root"):p.add_argument("--"+name,type=Path,required=True)
-    p.add_argument("--run",action="store_true");p.add_argument("--budget-cny",type=float)
+    mode=p.add_mutually_exclusive_group();mode.add_argument("--run",action="store_true");mode.add_argument("--preflight",action="store_true")
+    p.add_argument("--budget-cny",type=float)
     p.add_argument("--old-sha");p.add_argument("--new-sha")
-    a=p.parse_args();root=a.dataset.resolve()
-    videos=json.loads((root/"manifest.json").read_text())["videos"]
+    a=p.parse_args();dataset_root=a.dataset.resolve()
+    videos=json.loads((dataset_root/"manifest.json").read_text())["videos"]
     qs=collections.defaultdict(list)
-    for q in read_jsonl(root/"questions.jsonl"):
+    for q in read_jsonl(dataset_root/"questions.jsonl"):
         if q["modality"]=="visual":qs[q["video_id"]].append(q)
     assert len(videos)==50 and sum(map(len,qs.values()))==92
-    assert all(hashlib.sha256((root/v["video"]).read_bytes()).hexdigest()==v["sha256"] for v in videos)
-    if not a.run:print("Verified 50 clips, 92 questions. No requests.");return
-    if not os.getenv("DEEPSEEK_API_KEY"):raise SystemExit("Missing existing Secret; no requests")
-    if a.budget_cny is None or not math.isfinite(a.budget_cny) or not 0<a.budget_cny<=1.2:raise SystemExit("Explicit positive budget <=1.2 required")
+    assert all(hashlib.sha256((dataset_root/v["video"]).read_bytes()).hexdigest()==v["sha256"] for v in videos)
+    gold=[g for g in read_jsonl(dataset_root/"private"/"answers.jsonl") if g["modality"]=="visual"]
+    gmap={g["question_id"]:g for g in gold}
+    assert len(gold)==len(gmap)==92 and set(gmap)=={q["question_id"] for vv in qs.values() for q in vv}, "Mismatched private answer IDs"
+    if not (a.run or a.preflight):print("Verified 50 clips, 92 questions and private answer IDs. No requests.");return
     import re
-    for root,expected_sha in [(a.old_root,a.old_sha),(a.new_root,a.new_sha)]:
+    for checkout_root,expected_sha in [(a.old_root,a.old_sha),(a.new_root,a.new_sha)]:
         if not isinstance(expected_sha,str) or not re.fullmatch(r"[0-9a-f]{40}",expected_sha):
             raise SystemExit("Explicit full source SHA required for both variants")
-        actual=subprocess.run(["git","-C",str(root),"rev-parse","HEAD"],capture_output=True,text=True,check=True).stdout.strip()
+        actual=subprocess.run(["git","-C",str(checkout_root),"rev-parse","HEAD"],capture_output=True,text=True,check=True).stdout.strip()
         if actual!=expected_sha:raise SystemExit("Checkout SHA mismatch")
-        dirty=subprocess.run(["git","-C",str(root),"status","--porcelain","--untracked-files=no"],capture_output=True,text=True,check=True).stdout.strip()
+        dirty=subprocess.run(["git","-C",str(checkout_root),"status","--porcelain","--untracked-files=no"],capture_output=True,text=True,check=True).stdout.strip()
         if dirty:raise SystemExit("Source checkout has unresolved tracked edits")
-    gold=[g for g in read_jsonl(root/"private"/"answers.jsonl") if g["modality"]=="visual"]
-    gmap={g["question_id"]:g for g in gold}
+    if a.preflight:print("Verified dataset, private answer IDs, both pinned clean source checkouts. No requests.");return
+    if not os.getenv("DEEPSEEK_API_KEY"):raise SystemExit("Missing existing Secret; no requests")
+    if a.budget_cny is None or not math.isfinite(a.budget_cny) or not 0<a.budget_cny<=1.2:raise SystemExit("Explicit positive budget <=1.2 required")
     calls=collections.defaultdict(list);pred=collections.defaultdict(list);spent=0.;stopped=None;started=time.monotonic()
     a.out.mkdir(parents=True,exist_ok=True)
     def save():
@@ -124,7 +127,7 @@ def main():
             # Unknown usage conservatively consumes full reservation, then stop.
             remain=a.budget_cny-spent;hold=min(.18,remain)
             if hold<.025:stopped="budget";save();return
-            rows,rec,est=run_clip(root/v["video"],qs[v["id"]],a.old_root if mode==MODES[0] else a.new_root,hold,mode,v,gmap)
+            rows,rec,est=run_clip(dataset_root/v["video"],qs[v["id"]],a.old_root if mode==MODES[0] else a.new_root,hold,mode,v,gmap)
             calls[mode].append(rec);pred[mode].extend(rows)
             spent+=hold if est is None else est
             if est is None or rec["error"] or est>hold+1e-8:
