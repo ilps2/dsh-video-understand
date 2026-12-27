@@ -1,1 +1,1 @@
-User confirmed corrected exact Secret names after first run stopped at credential gate (zero paid calls). One authorized retry, total conservative CNY 5 cap. AVIS Hybrid vs native Qwen3.8-Flash 2fps, 50 fresh clips / 92 visual questions. No automatic paid retry.
+User's screenshot confirms existing BAILIAN_API_KEY repository Secret and prior DeepSeek Secret. Previous two attempts stopped before paid requests; adapt to existing name and official Beijing shared endpoint. Continue user-authorized one-time comparison, total conservative CNY 5 cap; no retries on paid calls.
