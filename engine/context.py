@@ -31,6 +31,7 @@ class ProcessingContext:
     ask_layer: bool = False
     budget_cny: Optional[float] = None
     evidence_agent: bool = False
+    hybrid: bool = False
     
     # 工作目录
     work_dir: Optional[str] = None
@@ -157,4 +158,5 @@ def create_context_from_request(request: Dict) -> ProcessingContext:
         ask_layer=bool(request.get("ask_layer", False)),
         budget_cny=request.get("budget_cny"),
         evidence_agent=bool(request.get("evidence_agent", False)),
+        hybrid=bool(request.get("hybrid", False)),
     )

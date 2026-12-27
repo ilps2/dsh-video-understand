@@ -1,6 +1,7 @@
 # Changelog
 
 ## 0.6.0 (unreleased)
+- feat(hybrid): opt-in lightweight local event locator, up to eight screening images and bounded question-specific review, timestamp evidence, visual-only ASR bypass, shared cost meter, and offline locator coverage benchmark.
 - feat(agent): opt-in DeepSeek Flash 1214 evidence tool loop, timestamped citations, parallel subtitle/track search, CLIP candidates, bounded local retranscription and low/high frame inspection.
 - feat(accounting): aggregate token usage and cache hits, peak/off-peak estimates, conservative API budget guard.
 - fix(privacy): explicit data-flow policies; no cloud model in local-only modes; no image upload in remote_answer.

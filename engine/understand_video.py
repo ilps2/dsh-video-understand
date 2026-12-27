@@ -428,15 +428,18 @@ def main():
     ap.add_argument("--vlm", default="none",
                     choices=["none", "florence2", "qwen2vl", "remote"],
                     help="VLM 后端")
-    ap.add_argument("--evidence-agent", action="store_true",
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--hybrid", action="store_true",
+                      help="实验性低成本初筛 + 本地关键变化定位 + 按需补帧（官方 Flash）")
+    mode.add_argument("--evidence-agent", action="store_true",
                     help="实验性 DeepSeek Flash 证据 Agent（主动本地取证、按需看图）")
     ap.add_argument("--legacy-baseline", action="store_true",
                     help="仅用于对照旧版动态问答（需要显式 remote_visual）")
     args = ap.parse_args()
-    if args.legacy_baseline and (args.evidence_agent or args.privacy_mode != "remote_visual"):
-        ap.error("--legacy-baseline requires explicit --privacy-mode remote_visual and cannot combine with --evidence-agent")
+    if args.legacy_baseline and (args.evidence_agent or args.hybrid or args.privacy_mode != "remote_visual"):
+        ap.error("--legacy-baseline requires explicit --privacy-mode remote_visual and cannot combine with --evidence-agent or --hybrid")
     args.privacy_mode = args.privacy_mode or ("remote_visual" if args.level != "l0" else "remote_answer")
-    if args.evidence_agent and args.budget_cny is not None:
+    if (args.evidence_agent or args.hybrid) and args.budget_cny is not None:
         import math
         if not math.isfinite(args.budget_cny) or args.budget_cny < 0:
             ap.error("--budget-cny must be finite and nonnegative")
@@ -462,6 +465,7 @@ def main():
             "ask_layer": args.ask_layer,
             "budget_cny": args.budget_cny,
             "evidence_agent": args.evidence_agent,
+            "hybrid": args.hybrid,
         }
 
         ctx = create_context_from_request(request)

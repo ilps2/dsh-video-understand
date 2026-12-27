@@ -435,9 +435,17 @@ def build_avis(ctx: ProcessingContext) -> bool:
         avis_dir = ctx.create_work_dir("avis")
         ctx.avis_dir = str(avis_dir)
         
+        fast_visual = False
+        need_tracks = True
+        if ctx.hybrid:
+            from .hybrid_agent import visual_fast_path, track_needed
+            fast_visual = visual_fast_path(ctx)
+            if fast_visual:
+                need_tracks = float(ctx.video_metadata.get("duration_s", 0) or 0) <= 120 and any(track_needed(q) for q in ctx.questions)
+                ctx.avis.setdefault("metadata", {})["hybrid_local"] = {"separate_scene_scan_skipped": True, "track_scan_enabled": need_tracks}
         # ── 1. classify 类型路由（免费信号，零模型成本，失败不阻断）──
         video_type = ctx.video_metadata.get("video_type")
-        if not video_type and ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if not fast_visual and not video_type and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .avis import classify_video
                 print("  [路由] 免费信号类型探测...", flush=True)
@@ -469,11 +477,11 @@ def build_avis(ctx: ProcessingContext) -> bool:
         # ── 2. obj_tracks 对象轨迹层（L1 语义层）──
         #    主对象时间线运动轨迹 + 少移动对象记录；失败不阻断（降级为无轨迹）
         n_tracks = 0
-        if ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if need_tracks and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .avis import extract_obj_tracks
                 n_tracks = extract_obj_tracks(Path(ctx.local_video_path), avis_dir,
-                                              fps_target=5, max_objects=12, min_track_sec=0.6)
+                                              fps_target=3 if fast_visual else 5, max_objects=12, min_track_sec=0.6)
             except Exception as e:
                 print(f"  ⚠️ obj_tracks 提取失败（继续）: {e}", flush=True)
         if n_tracks:
@@ -500,7 +508,7 @@ def build_avis(ctx: ProcessingContext) -> bool:
         
         # ── 场景边界检测（PyAV MV / 帧差 fallback，零模型成本）──
         scene_boundaries = []
-        if ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if not fast_visual and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .scene_classifier import detect_scene_boundaries
                 scene_boundaries = detect_scene_boundaries(ctx.local_video_path)
@@ -1367,6 +1375,9 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
     if agent_usage is not None:
         routing["evidence_agent"] = True
         routing["frames_sent"] = ctx.avis["metadata"].get("agent_frames_sent", 0)
+        if ctx.hybrid:
+            routing["hybrid"] = True
+            routing["hybrid_rounds"] = ctx.avis["metadata"].get("hybrid", {}).get("rounds", [])
         routing["budget_cny"] = ctx.budget_cny
         from .router import classify_question
         routing["question_routes"] = [

@@ -56,7 +56,7 @@ AVIS 的视频解码、语音转写、场景与轨迹抽取均在本地进行。
 
 ## 工具
 
-`video_understand(target, questions?, noDownload?, level?, window?, budgetCny?, evidenceAgent?, privacyMode?, buildLayer?)`
+`video_understand(target, questions?, noDownload?, level?, window?, budgetCny?, hybrid?, evidenceAgent?, privacyMode?, buildLayer?)`
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -67,6 +67,7 @@ AVIS 的视频解码、语音转写、场景与轨迹抽取均在本地进行。
 | window | string | L2 时间窗，如 `10-30` 或秒数（auto=轨迹最活跃30s） |
 | budgetCny | number | 预算（元）；普通模式仅视觉升级估算，Agent 模式为所有 API 调用的峰时保守估算限制 |
 | buildLayer | boolean | 经用户同意后建完整 base+CLIP 层；复用缓存 |
+| hybrid | boolean | 实验性低成本初筛及自适应关键帧复核；与 evidenceAgent 互斥，默认 false |
 | evidenceAgent | boolean | 实验性 AVIS Evidence Agent，默认 false；使用官方 DeepSeek Flash |
 | privacyMode | string | 数据流控制见上表 |
 
@@ -93,6 +94,27 @@ DSH 参数示例：`{"target":"/path/video.mp4","questions":["说了什么？","
 - 目前保留 MiMo 普通模式，Agent 为明确选择；默认切换需先完成真模型 A/B。DeepSeek Flash 支持图像输入，不直接发送 MP4。
 
 官方参考：[1214 更新](https://api-docs.deepseek.com/news/news261214/) · [图像](https://api-docs.deepseek.com/guides/vision/) · [工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。
+
+### 实验性 Hybrid：面向图片模型的低成本视频理解
+
+AVIS 的定位是利用图片模型理解视频，而不是依赖原生视频输入。原生视频 API 仅作为外部成本、延迟和准确率对照。首个 Hybrid 适配器是官方 DeepSeek Flash；原有 MiMo 普通模式及 Evidence Agent 保留，其他图像模型需要独立验证协议和计费再接入。
+
+```bash
+python engine/understand_video.py ./video.mp4 --no-download --hybrid \
+  --level l2 --privacy-mode remote_visual --budget-cny 0.15 \
+  --ask "有几个不同物体出现？" --ask "屏幕显示的代码是什么？" --json
+```
+
+DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hybrid":true,"level":"l2","privacyMode":"remote_visual","budgetCny":0.15}`。
+
+- 本地降采样扫描局部 RGB 变化（最多 4 fps、6000 张低分辨率样本、45 秒超时），检测短暂变化，结合已有场景/对象轨迹候选。候选不是语义证据。
+- 初筛最多 8 帧，普通问题只需一次模型请求；不确定、计数或时序问题进入独立复核，按问题复杂度补少量图像，累计最多 24 张。默认低 detail，精读文字用高 detail。先后帧和时间戳辅助追踪，局部轨迹不是可靠的唯一对象 ID。
+- 已支持的简单答案不参与复核；不够充分的时序结论明确标记证据不足。局部扫描不能保证捕获所有短暂事件或遮挡后的同一对象。
+- 明确仅询问视觉内容时跳过 ASR；混合语音问题保留本地 ASR，纯语音问题不上传帧。快速路径不重复全片分类/场景扫描，短视频追踪问题才计算额外轨迹；长视频可使用已缓存的轨迹。完整语义层仍需显式构建。
+- 单次共用 Flash 峰时预算与真实 usage；缺用量时停止补帧。输出 `avis.metadata.hybrid` 含本地扫描秒数、候选数、轮次、题目 ID 及发送帧时间。端到端速度请看 `processing.elapsed_ms`（包括本地处理），不是只比 API 延迟。
+- 默认不开启联网搜图。图像模型推理与外部检索分开；不会传输整个 MP4 或原始音频。
+- `python experiments/benchmark_hybrid_locator.py --dataset /path/to/DynamicVideoBench50/dataset` 在本地对比固定帧与自适应候选的标注区间覆盖率，无 API 调用。覆盖率不是模型准确率。
+- 同一批随机视频的真实 API 对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认只验证题库；显式添加 `--run --budget-cny 3` 才调用模型，比较固定 8/24 帧与 Hybrid、新一轮 92 道视觉题、端到端耗时及峰时用量。原生视频模型作为外部基准另外测量，不是 AVIS 依赖。
 
 ### 可复现基准
 

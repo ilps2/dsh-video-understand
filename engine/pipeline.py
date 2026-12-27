@@ -47,23 +47,34 @@ def run_pipeline(ctx: ProcessingContext) -> Dict:
         
         # On warm runs, reuse verified base+CLIP before extracting audio or tracks.
         from .stages import _layer_dir, build_semantic_layer
-        layer = _layer_dir(ctx) if ctx.evidence_agent else None
+        layer = _layer_dir(ctx) if (ctx.evidence_agent or ctx.hybrid) else None
         if layer and ctx.privacy_mode in ("remote_answer", "remote_visual"):
             from .evidence_agent import run_agent, load_layer
             load_layer(ctx, layer)
-            run_agent(ctx, layer)
+            if ctx.hybrid:
+                from .hybrid_agent import run_hybrid
+                run_hybrid(ctx, layer)
+            else:
+                run_agent(ctx, layer)
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
 
-        # 阶段 3: 提取音频
-        if not extract_audio(ctx):
-            ctx.finished_at = datetime.now()
-            return assemble_result(ctx)
-        
-        # 阶段 4: ASR 转写
-        if not transcribe(ctx):
-            ctx.finished_at = datetime.now()
-            return assemble_result(ctx)
+        # Only clear, exclusively visual queries can skip ASR. Mixed or ambiguous queries
+        # preserve the standard local extraction, as do all local-only modes.
+        skip_asr = False
+        if ctx.hybrid:
+            from .hybrid_agent import visual_fast_path, vision_only
+            skip_asr = visual_fast_path(ctx) and all(vision_only(q) for q in ctx.questions)
+        if skip_asr:
+            ctx.avis.setdefault("metadata", {})["hybrid_asr_skipped"] = True
+            ctx.avis.setdefault("transcript", [])
+        else:
+            if not extract_audio(ctx):
+                ctx.finished_at = datetime.now()
+                return assemble_result(ctx)
+            if not transcribe(ctx):
+                ctx.finished_at = datetime.now()
+                return assemble_result(ctx)
         
         # 阶段 5: 构建 AVIS
         if not build_avis(ctx):
@@ -79,13 +90,17 @@ def run_pipeline(ctx: ProcessingContext) -> Dict:
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
 
-        if ctx.evidence_agent:
+        if ctx.evidence_agent or ctx.hybrid:
             from .evidence_agent import run_agent, load_layer
             if ctx.build_layer:
                 layer = build_semantic_layer(ctx)
                 if layer:
                     load_layer(ctx, layer)
-            run_agent(ctx, layer)
+            if ctx.hybrid:
+                from .hybrid_agent import run_hybrid
+                run_hybrid(ctx, layer)
+            else:
+                run_agent(ctx, layer)
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
 

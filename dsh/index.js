@@ -71,6 +71,7 @@ const OUTPUT_SCHEMA = {
         evidence_sources: { type: 'array', items: { type: 'string' } },
         missing_evidence: { type: 'array', items: { type: 'string' } },
         frames_sent: { type: 'number' },
+        hybrid: { type: 'boolean' },
         video_profile: {
           type: 'object',
           properties: {
@@ -130,7 +131,7 @@ export function apply(ctx, config = {}) {
       '低成本理解一个视频：输入 B站链接 / BV 号 / 本地视频路径，返回摘要+问答（用 AVIS 信息层代替逐帧像素，LLM 调用仅需几千 token）。可选 level 参数升级视觉级（l1/l2）。返回中 suggest_layer=true 表示该视频尚未建完整语义层（base全量+CLIP，一次性2-4min，之后任何问题秒答）——若用户表示还会追问该视频其他问题，主动询问是否建层。' +
       '用户提到"理解这个视频/视频讲了什么/总结视频"或给出视频链接时使用。' +
       '可选 questions 数组自定义要问的问题（默认 3 问：核心内容/亮点/适合人群）。' +
-      '可选 evidenceAgent=true 启用实验性 DeepSeek Flash 主动取证，按问题查本地索引、按需抽帧；privacyMode 明确控制数据流。' +
+      '可选 hybrid=true 启用实验性 DeepSeek Flash 低成本初筛与关键事件补帧，或 evidenceAgent=true 使用工具循环；两者互斥；privacyMode 明确控制数据流。' +
       '可选 budgetCny 设定预算（证据 Agent 使用峰时保守估算限制全部 API 调用）。' +
       '数据流：AVIS 本地抽取；remote_answer 发送信息层和问题；remote_visual 额外上传选定帧至配置的模型服务。',
     parameters: {
@@ -161,6 +162,10 @@ export function apply(ctx, config = {}) {
         buildLayer: {
           type: 'boolean',
           description: '经用户同意后构建并缓存完整 base+CLIP 语义层供后续提问复用',
+        },
+        hybrid: {
+          type: 'boolean',
+          description: '实验性两阶段自适应补帧（官方 DeepSeek Flash）；与 evidenceAgent 互斥，默认 false。视觉需 level=l1/l2 且 remote_visual',
         },
         evidenceAgent: {
           type: 'boolean',
@@ -216,6 +221,8 @@ export function apply(ctx, config = {}) {
       }
       const cliArgs = [args.target, '--json']
       if (args.noDownload) cliArgs.push('--no-download')
+      if (args.hybrid === true && args.evidenceAgent === true) throw new Error('hybrid 与 evidenceAgent 互斥')
+      if (args.hybrid === true) cliArgs.push('--hybrid')
       if (args.evidenceAgent === true) cliArgs.push('--evidence-agent')
       if (args.buildLayer === true) cliArgs.push('--layer')
       if (args.privacyMode) cliArgs.push('--privacy-mode', args.privacyMode)
