@@ -1,0 +1,50 @@
+name: AVIS Lite vs old Hybrid vs native Qwen (one-time)
+on:
+  push:
+    branches: [benchmark/dvb50-lite-compare]
+    paths: ['.github/dvb50-lite-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 43ceb5ac453e1caee5a1db8ab02a5fe901b965a2
+          path: old-avis
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare separated old and lite runtimes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r old-avis/engine/requirements.txt
+          python -m venv "$RUNNER_TEMP/lite-env"
+          "$RUNNER_TEMP/lite-env/bin/python" -m pip install -r engine/requirements-lite.txt pytest
+          "$RUNNER_TEMP/lite-env/bin/python" -m pytest -q test/test_event_index.py test/test_hybrid_agent.py
+          "$RUNNER_TEMP/lite-env/bin/python" -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('PIL','cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+      - name: Generate and verify fresh private clips
+        run: |
+          python experiments/lite_compare/generate.py --out "$RUNNER_TEMP/dvb-lite" --workers 3
+          python experiments/lite_compare/compare.py --dataset "$RUNNER_TEMP/dvb-lite" --out "$RUNNER_TEMP/dvb-lite-results" --old-root old-avis --new-root . --lite-python "$RUNNER_TEMP/lite-env/bin/python"
+      - name: Run authorized blind three-mode test
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+          DASHSCOPE_API_KEY: ${{ secrets.BAILIAN_API_KEY }}
+          DASHSCOPE_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+        run: python experiments/lite_compare/compare.py --dataset "$RUNNER_TEMP/dvb-lite" --out "$RUNNER_TEMP/dvb-lite-results" --old-root old-avis --new-root . --lite-python "$RUNNER_TEMP/lite-env/bin/python" --run --budget-cny 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-lite-compare-results
+          path: ${{ runner.temp }}/dvb-lite-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
