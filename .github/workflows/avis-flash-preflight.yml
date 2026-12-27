@@ -1,0 +1,49 @@
+name: AVIS Flash API preflight (no inference)
+on:
+  push:
+    branches: ['benchmark/avis-060']
+    paths: ['.github/workflows/avis-flash-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'ilps2/dsh-video-understand' && github.ref == 'refs/heads/benchmark/avis-060' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check official API reachability and Flash catalogue (no generation)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          key = os.environ.get("DEEPSEEK_API_KEY", "")
+          if not key:
+              print("Temporary secret not configured")
+              raise SystemExit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          def read(path):
+              url = "https://api.deepseek.com" + path
+              try:
+                  with opener.open(urllib.request.Request(url, headers={"Authorization": "Bearer " + key}), timeout=30) as r:
+                      return r.status, json.loads(r.read())
+              except urllib.error.HTTPError as e:
+                  return e.code, {}
+              except Exception as e:
+                  print("Transport error:", type(e).__name__)
+                  return None, {}
+          status, catalogue = read("/models")
+          print("Official model list status:", status)
+          print("Flash listed:", any(x.get("id") == "deepseek-flash" for x in catalogue.get("data", [])))
+          status, catalogue = read("/v1/models")
+          print("Compatibility /v1 model list status:", status)
+          print("Flash listed via /v1:", any(x.get("id") == "deepseek-flash" for x in catalogue.get("data", [])))
+          # Query readiness only, do not print balances or currency values.
+          if status == 200:
+              status, readiness = read("/user/balance")
+              print("Inference readiness endpoint status:", status)
+              print("Account API generation available:", readiness.get("is_available") is True)
+          PY
