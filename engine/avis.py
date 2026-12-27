@@ -288,10 +288,6 @@ def search_avis(avis_dir: Path, query: str, top_k: int = 5):
     
     print(f"🔍 CLIP search: \"{query}\"")
     
-    # Unset proxy, use local cache
-    for var in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']:
-        os.environ.pop(var, None)
-    
     model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32", local_files_only=True)
     processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32", local_files_only=True)
     model.eval()
@@ -689,7 +685,8 @@ def extract_obj_tracks(video_path: Path, avis_dir: Path, fps_target: int = 5,
             _yolo = False
             try:
                 from ultralytics import YOLO
-                for cand in (BASE / "models" / "yolov8n.pt",
+                for cand in (Path(os.environ["AVIS_YOLO_MODEL"]) if os.environ.get("AVIS_YOLO_MODEL") else BASE / "models" / "yolov8n.pt",
+                             BASE / "models" / "yolov8n.pt",
                              Path("/tmp/yolov8n.pt"), Path.home() / ".cache" / "yolov8n.pt"):
                     if cand.exists():
                         _yolo = YOLO(str(cand), verbose=False)

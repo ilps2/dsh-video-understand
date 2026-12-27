@@ -29,15 +29,16 @@ npx dsh-video-understand doctor --fix  # 一键自动修复（建环境 + 装依
 
 ## ⚠️ 数据流披露
 
-| 级别 | 数据流向 | 说明 |
-|---|---|---|
-| **L0**（默认） | **完全本地** | ASR + 场景分类 + 运动检测，不上传任何数据 |
-| **L1** | MiMo API | 视频帧发送至 MiMo 服务器进行 VLM 分析 |
-| **L2** | MiMo API | 视频帧发送至 MiMo 服务器进行 VLM 分析 |
+AVIS 的视频解码、语音转写、场景与轨迹抽取均在本地进行。模型问答不是完全本地。
 
-- L0 级别（默认）仅使用本地 ASR + 场景分类 + 运动检测，不涉及云服务
-- L1/L2 级别会将视频帧（JPEG 编码）发送至 MiMo API 进行视觉理解
-- 帧数据仅用于单次 VLM 推理，不会被存储或用于训练
+| 模式 | 数据流向 |
+|---|---|
+| `local_extract` | 仅抽取本地 AVIS，不调用远程问答/视觉模型 |
+| `fully_local` | 不调用远程模型；当前未集成本地问答模型，返回 AVIS 并提示 |
+| `remote_answer`（L0 默认） | 发送问题、转写与信息层至配置的 LLM，不上传帧 |
+| `remote_visual`（明确请求 L1/L2 时默认） | 另允许选定 JPEG 帧发送至配置的模型服务，绝不上传整个视频或音频 |
+
+显式 `privacyMode` / `--privacy-mode` 优先于级别。请核对所选模型服务的数据保留规则；插件不作服务商不存储/不训练的承诺。
 
 ## 环境变量
 
@@ -45,15 +46,17 @@ npx dsh-video-understand doctor --fix  # 一键自动修复（建环境 + 装依
 |---|---|---|
 | `LLM_API_KEY` | ✅* | LLM API 密钥（默认 MiMo：`sk-xxxxx`） |
 | `LLM_API_URL` | ❌ | API endpoint（默认 `https://api.xiaomimimo.com/v1/chat/completions`） |
-| `LLM_MODEL` | ❌ | 模型名（默认 `mimo-v2.5`） |
+| `LLM_MODEL` | ❌ | 模型名（MiMo 默认 `mimo-v2.5`；DeepSeek 默认 `deepseek-flash`） |
+| `DEEPSEEK_API_KEY` | ❌ | 官方 DeepSeek 密钥，自动配对官方端点和 Flash |
+| `VLM_MODEL` | ❌ | 普通视觉模式可独立覆盖视觉模型 |
 | `VIDEO_UNDERSTAND_PYTHON` | ❌ | Python 解释器路径（自动检测有依赖的 Python） |
 | `BILI_DOWNLOAD_SCRIPT` | ❌ | bilibili-downloader 脚本路径（下载 B站视频用） |
 
-> \* 未设置 `LLM_API_KEY` 时，自动从 `~/.dsh/.credentials.yaml` 读取（优先 `XIAOMI_API_KEY`，兼容 `DEEPSEEK_API_KEY`）。一个 key 搞定。
+> \* 未设置 `LLM_API_KEY` 时，自动从 `~/.dsh/.credentials.yaml` 读取（普通模式优先 `XIAOMI_API_KEY`；证据 Agent 优先 `DEEPSEEK_API_KEY`）。一个 key 搞定。
 
 ## 工具
 
-`video_understand(target, questions?, noDownload?, level?, window?)`
+`video_understand(target, questions?, noDownload?, level?, window?, budgetCny?, hybrid?, evidenceAgent?, privacyMode?, buildLayer?)`
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
@@ -62,9 +65,64 @@ npx dsh-video-understand doctor --fix  # 一键自动修复（建环境 + 装依
 | noDownload | boolean | 本地文件置 true |
 | level | string | `l0`(默认) / `l1`(+3-5帧VLM视觉摘要) / `l2`(+时间窗密集帧证据) |
 | window | string | L2 时间窗，如 `10-30` 或秒数（auto=轨迹最活跃30s） |
-| budgetCny | number | 单次问题预算上限（元），视觉成本估算超预算自动降级（拦截 L2 用 L0/L1 回答） |
+| budgetCny | number | 预算（元）；普通模式仅视觉升级估算，Agent 模式为所有 API 调用的峰时保守估算限制 |
+| buildLayer | boolean | 经用户同意后建完整 base+CLIP 层；复用缓存 |
+| hybrid | boolean | 时空压缩图优先及按需关键帧复核；与 evidenceAgent 互斥，默认 false |
+| evidenceAgent | boolean | 实验性 AVIS Evidence Agent，默认 false；使用官方 DeepSeek Flash |
+| privacyMode | string | 数据流控制见上表 |
 
 返回 JSON：`video / duration_s / token_compression_pct / cost_cny / answers[]`。
+
+## 0.6.0 实验功能：AVIS Evidence Agent（DeepSeek Flash 1214）
+
+官方 Flash 的图片输入与工具调用让 AVIS 从固定信息层升级为**问题驱动取证**：
+
+```bash
+# 配置 DEEPSEEK_API_KEY（不要将密钥提交到 Git）
+python engine/understand_video.py ./video.mp4 --no-download --evidence-agent \
+  --level l2 --privacy-mode remote_visual --budget-cny 0.15 \
+  --ask "说了什么？" --ask "三轮车是什么颜色？" --json
+```
+
+DSH 参数示例：`{"target":"/path/video.mp4","questions":["说了什么？","车是什么颜色？"],"evidenceAgent":true,"level":"l2","privacyMode":"remote_visual","budgetCny":0.15}`。
+
+- 每次最多 18 次工具调用、24 张发送帧/6 张每批、2 次最长 60 秒的本地补转写。字幕和轨迹检索并行，视觉请求合并；已有 CLIP 索引可提供候选时间点（没有索引不会自动安装/建层）。
+- 稳定的 AVIS 采样索引置于问题前；全部字幕可检索，不再只取前 200 段。相同时间戳帧在同一次请求内复用，每张先低 detail，需要时再 high。完整语义层可通过 `--layer` 建立并跨请求复用。
+- `answers[].evidence` 给出经验可核验的来源、时间和描述，缺少引用/视觉证据不会标记为已回答。抽样不代表连续发生。
+- `usage` 汇总所有已返回的 input/cache-hit/cache-miss/output tokens，包括取证与最终回答；峰时/闲时价格估算采用 Flash 1214 官方单价。若请求没有 usage，标注计费不完整。
+- 预算按峰时、未命中缓存和输入字节量保守预估，**非服务商硬限额**；可能提前停止，保留已知用量并报告证据不足。缓存命中以 API usage 为准，不保证。
+- 目前保留 MiMo 普通模式，Agent 为明确选择；默认切换需先完成真模型 A/B。DeepSeek Flash 支持图像输入，不直接发送 MP4。
+
+官方参考：[1214 更新](https://api-docs.deepseek.com/news/news261214/) · [图像](https://api-docs.deepseek.com/guides/vision/) · [工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。
+
+### Hybrid：时空压缩图优先的轻量视频理解
+
+AVIS 的定位是利用图片模型理解视频，而不是依赖原生视频输入。原生视频 API 仅作为外部成本、延迟、准确率对照。首个 Hybrid 适配器是官方 DeepSeek Flash；保留原有 MiMo 普通模式以及 Evidence Agent，其他图像模型需验证后接入。
+
+**轻量本地 MP4 模式不需要安装任何视觉/语音模型权重**。已有 Python 3.9+、FFmpeg / FFprobe 即可：
+
+```bash
+python -m pip install -r engine/requirements-lite.txt  # NumPy + xxhash + Pillow（仅渲染）
+python engine/understand_video.py ./video.mp4 --no-download --hybrid \
+  --level l2 --privacy-mode remote_visual --budget-cny 0.15 \
+  --ask "有几个不同物体出现？" --ask "屏幕显示的代码是什么？" --json
+```
+
+DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hybrid":true,"level":"l2","privacyMode":"remote_visual","budgetCny":0.15}`。插件按调用的模式懒安装依赖；本地 Hybrid 使用 lite，URL 才增加 yt-dlp；`hybridAsr:true` / `--hybrid-asr` 显式启用可选 ASR 扩展（可能下载语音权重）。需要旧模式或完整语义层时才使用对应完整依赖；默认 Hybrid 不提示构建 CLIP；npm 包不再内含 YOLO 权重，高级轨迹语义标签可通过环境变量 `AVIS_YOLO_MODEL` 指向自行准备的可选权重。可使用 `npx dsh-video-understand doctor --lite --fix` 安装轻量环境。
+
+- 在明确允许视觉上传的 Hybrid 路径，符合条件的横屏短/中长视频（≤180 秒、未指定独立时间窗）默认使用 **Time Atlas 时空压缩图**：FFmpeg + NumPy 低分辨率扫描，场景背景、去重后的真实局部画面、时间/出现段数、近似轨迹汇集为一张图；Pillow 仅负责渲染，不需要视觉权重。最多 6 fps / 720 样本，超长或不适配画面、指定时间窗、音频/混合问题则走已有轻量事件索引路径。明确的采样不足不是完整视频证据。
+- 显式读取/小字/序列号等精细文字问题首轮附加最多两张原分辨率（长边上限 1800）全图/局部高清图；其他问题仅发送一张 Atlas。只有模型自报证据不足、引用不合法或需要多时间点而引用不足时才进行最多六张定向原帧复核，同次运行共享本地候选索引。
+- 计数/追踪问题使用局部背景差分、连通区域和颜色/速度关联；紧凑轨迹时间与坐标、可见线候选及过线假设辅助模型，不把运动片段等同真实对象身份或最终数量。不能可靠处理动态镜头、严重遮挡或任意相似对象时，应保留证据不足。
+- 未匹配的视觉证据、过长/复杂视频或 Atlas 本地生成失败时保留原 Hybrid 逻辑（8 张初筛，最多 24 张图）；明确的时间窗不扩展；一旦发起模型调用则不会因错误自动重跑付费路径。
+- 模型输出简明答案及可见样本时间戳，插件在本地映射证据 ID，拒绝不存在的时间引用。通用问题与事实需要可核验实际图像引用；序列、计数和运动需要多个实际时间点。局部图和轨迹不能作为未观察时间段的证明。重复视频的传统轻量索引可以复用小型 JSON 缓存；Atlas 图在一次运行内生成和清理，不写入长期图像缓存。
+- 默认不启动 ASR、CLIP、YOLO、不发外部图搜请求。需要语音证据时明确开启可选 ASR；不上传完整 MP4 或原始音频。
+- 各轮共用峰时估算预算、实际 API usage，缺用量时停止补帧。输出 `avis.metadata.hybrid` 含本地扫描、候选数、轮次、题目和上传帧时间。
+- 离线诊断：`python experiments/benchmark_event_locator.py --dataset /path/to/DynamicVideoBench50/dataset`，比较固定帧、旧定位和新版定位的标注区间覆盖率，不向模型提供答案、不调用任何 API。覆盖率不是模型准确率。
+- 真模型对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认仅验证题库；显式添加 `--run --budget-cny 3` 才调用模型（同一批92道视觉题，固定8/24帧与 Hybrid、端到端时延与费用）。只有准确率和每正确题成本的真实对照才能证明优势。此前单图实验：50段92道程序化视觉题，Atlas 91.3%、2.12秒、¥0.083 闲时估算，Lite Hybrid 87.0%、4.39秒、¥0.409；[可复查实验](https://github.com/ilps2/dsh-video-understand/actions/runs/52077580708)。此结果仅为程序化合成视频，不是通用真实视频保证。
+
+### 可复现基准
+
+`python experiments/benchmark_evidence_agent.py --out ./bench` 生成两段 12 秒合成视频及十问标准答案，不调用 API（需要 ffmpeg 含 drawtext / flite）。配置官方 DeepSeek key 和本地 Whisper tiny 权重后，显式添加 `--run --budget-cny 0.15` 才运行 8 次付费对照（两视频 × 固定六帧/主动取证 × 冷/重复问答）。两者共用本地 AVIS、模型和预算，输出分问题答案/时间戳、关键词命中指标、全部 API usage、帧数、耗时、成本估算；需人工核验准确率，不能把供应商缓存控制或词匹配当真实准确率。固定六帧是受控实验基线，不是 0.5.4 的逐行重放；旧动态流程可使用明确授权视觉上传的 `--legacy-baseline --privacy-mode remote_visual` 作补充比较，其旧版计费不完整。
 
 ## 结构
 
@@ -89,7 +147,7 @@ dsh-video-understand/
 
 | 层级 | 内容 | 数据流向 | 成本（估算*） |
 |---|---|---|---|
-| L0 信息层 | ASR+场景+轨迹+YOLO → 摘要/问答 | 本地 | 仅 LLM 文本成本 |
+| L0 信息层 | ASR+场景+轨迹+YOLO → 摘要/问答 | 本地抽取 + 云端文本 | 仅 LLM 文本成本 |
 | L1 视觉级 | 3-5 帧 VLM → 颜色/姿态/衣着 | MiMo API | +数帧 VLM 成本 |
 | L2 证据级 | 时间窗密集帧 → 时间线 | MiMo API | 按窗长 |
 
@@ -102,7 +160,7 @@ dsh-video-understand/
 本插件的核心目标是**低成本视频理解**：用信息层代替逐帧像素喂 LLM，单视频 LLM 调用仅需几千 token（具体成本取决于所选模型定价，见上）。
 
 - **LLM 选型**：最初选用 DeepSeek v4 Flash 因其性价比最优；近期调价后已迁移至 MiMo，持续追踪成本效益比
-- **视觉级（L1/L2）**：DeepSeek 暂不支持多模态输入，故 L1/L2 使用 MiMo API 进行视觉分析（此前曾使用 DashScope 作为过渡方案）。未来若 DeepSeek 支持多模态或出现更优的本地推理方案，可进一步优化成本
+- **视觉级（L1/L2）**：DeepSeek Flash 1214 支持图片输入，可与 MiMo 作为可选视觉服务；仍通过 AVIS 本地定位来减少上传帧
 
 ## 原理
 

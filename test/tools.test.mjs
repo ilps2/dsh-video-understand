@@ -7,7 +7,7 @@ apply(ctx, {})
 const tool = registered[0]
 if (!tool) throw new Error('no tool registered')
 if (tool.name !== 'video_understand') throw new Error(`bad name: ${tool.name}`)
-for (const k of ['target', 'questions', 'noDownload', 'level', 'window']) {
+for (const k of ['target', 'questions', 'noDownload', 'level', 'window', 'evidenceAgent', 'hybrid', 'hybridAsr', 'privacyMode', 'buildLayer']) {
   if (!(k in tool.parameters.properties)) throw new Error(`missing param ${k}`)
 }
 if (typeof tool.execute !== 'function') throw new Error('execute missing')

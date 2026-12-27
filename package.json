@@ -1,7 +1,7 @@
 {
   "name": "dsh-video-understand",
-  "version": "0.5.4",
-  "description": "低成本视频理解工具：B站链接/BV/本地视频 → 信息层（ASR+场景+对象轨迹+YOLO）→ 摘要+问答。问题驱动动态路由分层（L0/L1/L2）、语义层复用、预算上限。采用 Python 引擎：核心层需 faster-whisper / opencv / yt-dlp（约 200-300MB），可选语义层另需约 2GB 的 torch / transformers / ultralytics，内置 doctor --fix 一键建 venv 并装齐两者。",
+  "version": "0.6.0",
+  "description": "低成本图片模型视频理解插件：AVIS 时空压缩图、轻量事件索引、按需原帧取证、多模式隐私控制与预算计量；支持本地视频/B站，Hybrid 无需本地模型权重。",
   "type": "module",
   "exports": {
     ".": "./dsh/index.js",
@@ -26,6 +26,9 @@
     "bin/",
     "dsh/",
     "engine/",
+    "!engine/models/**",
+    "!engine/**/__pycache__/**",
+    "!engine/**/*.pyc",
     "skills/",
     "cordis.patch.yml",
     "README.md"

@@ -45,21 +45,67 @@ def run_pipeline(ctx: ProcessingContext) -> Dict:
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
         
-        # 阶段 3: 提取音频
-        if not extract_audio(ctx):
+        # On warm runs, reuse verified base+CLIP before extracting audio or tracks.
+        from .stages import _layer_dir, build_semantic_layer
+        layer = _layer_dir(ctx) if (ctx.evidence_agent or ctx.hybrid) else None
+        if layer and ctx.privacy_mode in ("remote_answer", "remote_visual"):
+            from .evidence_agent import run_agent, load_layer
+            load_layer(ctx, layer)
+            if ctx.hybrid:
+                from .hybrid_agent import run_hybrid
+                run_hybrid(ctx, layer)
+            else:
+                run_agent(ctx, layer)
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
-        
-        # 阶段 4: ASR 转写
-        if not transcribe(ctx):
-            ctx.finished_at = datetime.now()
-            return assemble_result(ctx)
+
+        # Only clear, exclusively visual queries can skip ASR. Mixed or ambiguous queries
+        # preserve the standard local extraction, as do all local-only modes.
+        skip_asr = False
+        if ctx.hybrid:
+            from .hybrid_agent import visual_fast_path, vision_only
+            skip_asr = ctx.privacy_mode in ("remote_visual","remote_answer") and not ctx.build_layer and not ctx.ask_layer and (not ctx.hybrid_asr or all(vision_only(q) for q in ctx.questions))
+            if skip_asr and not all(vision_only(q) for q in ctx.questions):
+                ctx.add_warning("HYBRID_ASR_OPTIONAL", "轻量 Hybrid 不下载语音模型；需要语音证据时显式启用 --hybrid-asr", stage="transcribe")
+        if skip_asr:
+            ctx.avis.setdefault("metadata", {})["hybrid_asr_skipped"] = True
+            ctx.avis.setdefault("transcript", [])
+        else:
+            if not extract_audio(ctx):
+                ctx.finished_at = datetime.now()
+                return assemble_result(ctx)
+            if not transcribe(ctx):
+                ctx.finished_at = datetime.now()
+                return assemble_result(ctx)
         
         # 阶段 5: 构建 AVIS
         if not build_avis(ctx):
             ctx.finished_at = datetime.now()
             return assemble_result(ctx)
         
+        # Local-only modes never enter any remote answering path.
+        if ctx.privacy_mode in ("local_extract", "fully_local"):
+            if ctx.build_layer:
+                build_semantic_layer(ctx)
+            if ctx.privacy_mode == "fully_local":
+                ctx.add_warning("LOCAL_ANSWER_UNAVAILABLE", "未配置本地问答模型；仅返回本地 AVIS 信息层", stage="llm")
+            ctx.finished_at = datetime.now()
+            return assemble_result(ctx)
+
+        if ctx.evidence_agent or ctx.hybrid:
+            from .evidence_agent import run_agent, load_layer
+            if ctx.build_layer:
+                layer = build_semantic_layer(ctx)
+                if layer:
+                    load_layer(ctx, layer)
+            if ctx.hybrid:
+                from .hybrid_agent import run_hybrid
+                run_hybrid(ctx, layer)
+            else:
+                run_agent(ctx, layer)
+            ctx.finished_at = datetime.now()
+            return assemble_result(ctx)
+
         # 阶段 6: 语义层路由 —— 已有完整层直接查层回答（中间件复用）；
         #        无层走多轮聚焦回答；request 要求建层时先建层再查层
         from .stages import (

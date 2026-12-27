@@ -257,7 +257,7 @@ def validate_result(result: Dict) -> List[str]:
                     # 检查 confidence
                     if "confidence" in answer:
                         conf = answer["confidence"]
-                        if not isinstance(conf, (int, float)) or conf < 0 or conf > 1:
+                        if conf is not None and (not isinstance(conf, (int, float)) or conf < 0 or conf > 1):
                             errors.append(f"answers[{i}] confidence 必须是 0-1 之间的数字")
     
     # 检查 warnings 和 errors

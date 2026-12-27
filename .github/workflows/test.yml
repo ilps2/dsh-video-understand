@@ -38,3 +38,18 @@ jobs:
           if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress }
       - run: python -m pip install -r engine/requirements.txt pytest
       - run: python -m pytest -q test --ignore=test/test_real_asr_stage.py
+  lite-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          python -m venv .ci-lite
+          .ci-lite/bin/python -m pip install -r engine/requirements-lite.txt pytest
+          .ci-lite/bin/python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+          .ci-lite/bin/python -m pytest -q test/test_hybrid_agent.py test/test_event_index.py test/test_atlas_agent.py

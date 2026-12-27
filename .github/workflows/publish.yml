@@ -46,7 +46,7 @@ jobs:
       - name: Inspect package contents
         run: |
           npm pack --ignore-scripts --dry-run --json > "$RUNNER_TEMP/pack.json"
-          node -e 'const p = require(process.argv[1])[0]; if (p.name !== "dsh-video-understand" || !p.files.some(f => f.path === "engine/avis.py") || p.files.some(f => /(^|\/)(\.npmrc|__pycache__|\.env)(\/|$)|\.pyc$/.test(f.path))) throw new Error("Unexpected package contents"); console.log("Verified package:", p.name, p.version, p.files.length, "files")' "$RUNNER_TEMP/pack.json"
+          node -e 'const p = require(process.argv[1])[0]; if (p.name !== "dsh-video-understand" || !p.files.some(f => f.path === "engine/avis.py") || !p.files.some(f => f.path === "engine/time_atlas.py") || !p.files.some(f => f.path === "engine/atlas_agent.py") || p.files.some(f => /(^|\/)models\/|\.pt$/.test(f.path)) || p.files.some(f => /(^|\/)(\.npmrc|__pycache__|\.env)(\/|$)|\.pyc$/.test(f.path))) throw new Error("Unexpected package contents"); console.log("Verified package:", p.name, p.version, p.files.length, "files")' "$RUNNER_TEMP/pack.json"
 
   python-test:
     needs: verify
@@ -72,9 +72,27 @@ jobs:
       - run: python -m pip install -r engine/requirements.txt pytest
       - run: python -m pytest -q test --ignore=test/test_real_asr_stage.py
 
+  lite-test:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: |
+          python -m venv .ci-lite
+          .ci-lite/bin/python -m pip install -r engine/requirements-lite.txt pytest
+          .ci-lite/bin/python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+          .ci-lite/bin/python -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py
+
   publish:
     if: inputs.publish == true && github.repository == 'ilps2/dsh-video-understand' && github.ref == 'refs/heads/main'
-    needs: [verify, python-test]
+    needs: [verify, python-test, lite-test]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

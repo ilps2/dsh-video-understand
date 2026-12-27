@@ -1,0 +1,3 @@
+# Optional audio and URL support.
+-r requirements-asr.txt
+yt-dlp>=2024.8

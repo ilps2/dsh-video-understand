@@ -1,0 +1,5 @@
+# AVIS lightweight local visual core. FFmpeg + FFprobe required separately.
+# No neural model runtime or downloaded weights.
+numpy>=1.24
+xxhash>=3.4
+Pillow>=10.1  # image atlas rendering only; no models

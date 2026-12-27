@@ -1,0 +1,4 @@
+# Optional speech extension; install only when explicitly requested.
+-r requirements-lite.txt
+faster-whisper>=1.0,<2.0
+av>=11,<19

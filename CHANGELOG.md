@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0 (2026-12-27)
+- feat(atlas): Time Atlas first for eligible visual Hybrid requests; one compressed multi-time image, up-front precise OCR crops, structured motion-fragment and boundary hypotheses, shared index and only unresolved-question review. No neural weights; Pillow only for layout.
+- feat(lite): NumPy + FFmpeg regional novelty/event index, lightweight motion fragments and line-crossing candidates, grouped review and OCR crop evidence, small cached metadata only, optional ASR/URL dependency profiles.
+- feat(hybrid): opt-in lightweight local event locator, up to eight screening images and bounded question-specific review, timestamp evidence, visual-only ASR bypass, shared cost meter, and offline locator coverage benchmark.
+- feat(agent): opt-in DeepSeek Flash 1214 evidence tool loop, timestamped citations, parallel subtitle/track search, CLIP candidates, bounded local retranscription and low/high frame inspection.
+- feat(accounting): aggregate token usage and cache hits, peak/off-peak estimates, conservative API budget guard.
+- fix(privacy): explicit data-flow policies; no cloud model in local-only modes; no image upload in remote_answer.
+- fix(engine): share provider config, handle silent clips/BV downloads, reuse validated cached semantic layer before extraction.
+- test: offline mocked API protocol, real JPEG extraction, malformed/unavailable evidence, privacy, budget, cache reuse and CLI tests. Independent synthetic blind comparisons completed; real-world generalization remains to be validated.
+
 ## 0.5.4 (2026-12-27)
 - fix(scenes): **encode 阶段必崩的 ImportError**——`engine/avis.py` 的两处
   `from scene_classifier import SceneClassifier` 在 scene_classifier 重构成函数式 API

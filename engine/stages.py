@@ -26,50 +26,10 @@ if os.path.exists("/etc/ssl/cert.pem"):
 
 
 # ── LLM 配置：环境变量 → DSH credentials 文件 → 默认值（与 understand_video.py 一致）──
-def _load_llm_config():
-    """Load LLM API key: env var → DSH credentials file → empty.
+from .provider import load_config
 
-    配对规则：一把 key 绝不能被送到不是为它选定的主机上。
-      - LLM_API_KEY（显式覆盖）：key 是用户选的，他设的 URL/model 也照用
-      - DEEPSEEK_API_KEY（且未设 LLM_API_URL）：配对 DeepSeek 端点与模型
-      - 未设任何 key → 读 DSH credentials 文件（xiaomi/deepseek 各自配对）
-    """
-    url = os.environ.get("LLM_API_URL", "")
-    model = os.environ.get("LLM_MODEL", "")
-    # 显式覆盖：用户同时指定了 key 与（可选的）url/model —— 一律照用
-    if os.environ.get("LLM_API_KEY"):
-        return (os.environ["LLM_API_KEY"],
-                url or "https://api.xiaomimimo.com/v1/chat/completions",
-                model or "mimo-v2.5")
-    # DeepSeek key：未显式指定 LLM_API_URL 时，绝不发往默认的小米端点
-    if os.environ.get("DEEPSEEK_API_KEY") and not os.environ.get("LLM_API_URL"):
-        return (os.environ["DEEPSEEK_API_KEY"],
-                "https://api.deepseek.com/v1/chat/completions",
-                "deepseek-chat")
-    if os.environ.get("DEEPSEEK_API_KEY"):
-        # 显式 LLM_API_URL 存在：尊重用户设置（他们选了 DeepSeek key + 自定义端点）
-        return (os.environ["DEEPSEEK_API_KEY"],
-                url or "https://api.deepseek.com/v1/chat/completions",
-                model or "deepseek-chat")
-    # Fallback: DSH credentials file (~/.dsh/.credentials.yaml)
-    cred = os.path.expanduser("~/.dsh/.credentials.yaml")
-    if os.path.exists(cred):
-        try:
-            keys = {}
-            with open(cred, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("XIAOMI_API_KEY:"):
-                        keys["xiaomi"] = line.split(":", 1)[1].strip()
-                    elif line.startswith("DEEPSEEK_API_KEY:"):
-                        keys["deepseek"] = line.split(":", 1)[1].strip()
-            if "xiaomi" in keys:
-                return keys["xiaomi"], "https://api.xiaomimimo.com/v1/chat/completions", "mimo-v2.5"
-            if "deepseek" in keys:
-                return keys["deepseek"], "https://api.deepseek.com/v1/chat/completions", "deepseek-chat"
-        except Exception:
-            pass
-    return "", url, model
+def _load_llm_config():
+    return load_config("LLM_MODEL")
 
 
 KEY, URL, MODEL = _load_llm_config()
@@ -89,11 +49,9 @@ def _llm(messages, max_tokens=16384):
 
 
 def _privacy_allows_visual(ctx: ProcessingContext) -> bool:
-    """视觉级（帧上传 MiMo）是否被隐私模式允许。
-    fully_local / local_extract 禁止远程 VLM；remote_answer / remote_visual 允许
-    （用户显式请求 l1/l2 即视为同意帧上传，与工具描述一致）。"""
-    mode = (ctx.privacy_mode or "remote_answer").lower()
-    return mode not in ("fully_local", "local_extract")
+    """Explicit remote_visual permits frame upload; other modes never do."""
+    return ctx.privacy_mode == "remote_visual"
+
 
 
 def resolve_target(ctx: ProcessingContext) -> bool:
@@ -125,7 +83,21 @@ def resolve_target(ctx: ProcessingContext) -> bool:
     if bv_match or target.startswith("http"):
         ctx.video_metadata["source"] = "bilibili"
         ctx.video_metadata["url"] = target
-        return True
+        if ctx.no_download:
+            ctx.add_error(ErrorCode.INVALID_REQUEST.value, "no-download 仅支持本地文件", stage="request")
+            return False
+        try:
+            from .understand_video import download
+            import tempfile
+            directory = tempfile.mkdtemp(prefix="download_", dir=ctx.create_work_dir())
+            video, title = download(target, directory)
+            ctx.local_video_path = os.path.abspath(video)
+            ctx.video_metadata["title"] = title
+            ctx.video_metadata["local_path"] = ctx.local_video_path
+            return True
+        except (Exception, SystemExit):
+            ctx.add_error(ErrorCode.DOWNLOAD_FAILED.value, "视频下载失败", stage="request", retryable=True)
+            return False
     
     # 尝试作为本地路径
     if os.path.exists(target):
@@ -179,6 +151,7 @@ def probe_media(ctx: ProcessingContext) -> bool:
         duration = float(info.get("format", {}).get("duration", 0))
         ctx.video_metadata["duration_s"] = duration
         ctx.video_metadata["duration"] = duration
+        ctx.video_metadata["has_audio"] = any(s.get("codec_type") == "audio" for s in info.get("streams", []))
         
         # 提取流信息
         for stream in info.get("streams", []):
@@ -224,6 +197,9 @@ def extract_audio(ctx: ProcessingContext) -> bool:
         ctx.add_error(ErrorCode.FFMPEG_FAILED.value, "没有本地视频文件", stage="extract_audio")
         return False
     
+    if ctx.video_metadata.get("has_audio") is False:
+        ctx.audio_path = None
+        return True
     try:
         audio_dir = ctx.create_work_dir("audio")
         ctx.audio_path = str(audio_dir / "audio.wav")
@@ -334,9 +310,11 @@ def transcribe(ctx: ProcessingContext) -> bool:
         # 根据 asr_backend 选择 ASR 后端
         asr_backend = ctx.video_metadata.get("asr_backend", "whisper")
         model_size = ctx.video_metadata.get("asr_model", "tiny")
+        language = ctx.video_metadata.get("asr_language", "zh")
+        cache_model = model_size if language == "zh" and asr_backend == "whisper" else f"{model_size}_{asr_backend}_{language or 'auto'}"
         
         # ── 内容寻址缓存：同一视频命中缓存跳过 ASR ──
-        cached = _load_transcript_cache(ctx, model_size)
+        cached = _load_transcript_cache(ctx, cache_model)
         if cached is not None:
             ctx.avis["transcript"] = cached
             with open(ctx.transcript_path, "w", encoding="utf-8") as f:
@@ -353,7 +331,7 @@ def transcribe(ctx: ProcessingContext) -> bool:
                 asr = SenseVoiceASR(device=ctx.video_metadata.get("device", "auto"))
                 segments = asr.transcribe(ctx.audio_path, ctx.transcript_path)
                 ctx.avis["transcript"] = segments
-                _save_transcript_cache(ctx, segments, model_size)
+                _save_transcript_cache(ctx, segments, cache_model)
                 return True
             except Exception as e:
                 print(f"  ⚠ SenseVoice ASR 失败: {e}")
@@ -394,7 +372,7 @@ def transcribe(ctx: ProcessingContext) -> bool:
             # 转写
             segments_gen, info = model.transcribe(
                 ctx.audio_path,
-                language="zh",
+                language=language,
                 word_timestamps=True,
                 vad_filter=True,
             )
@@ -417,7 +395,7 @@ def transcribe(ctx: ProcessingContext) -> bool:
             with open(ctx.transcript_path, "w", encoding="utf-8") as f:
                 for seg in segments:
                     f.write(json.dumps(seg, ensure_ascii=False) + "\n")
-            _save_transcript_cache(ctx, segments, model_size)
+            _save_transcript_cache(ctx, segments, cache_model)
             
             ctx.avis["transcript"] = segments
             
@@ -457,9 +435,17 @@ def build_avis(ctx: ProcessingContext) -> bool:
         avis_dir = ctx.create_work_dir("avis")
         ctx.avis_dir = str(avis_dir)
         
+        fast_visual = False
+        need_tracks = True
+        if ctx.hybrid:
+            fast_visual = ctx.privacy_mode in ("remote_visual","remote_answer") and not ctx.build_layer and not ctx.ask_layer
+            if fast_visual:
+                # Lightweight in-process event index replaces MOG2/YOLO and duplicate scans.
+                need_tracks = False
+                ctx.avis.setdefault("metadata", {})["hybrid_local"] = {"separate_scene_scan_skipped": True, "track_scan_enabled": need_tracks, "lightweight_tracking_in_index": True}
         # ── 1. classify 类型路由（免费信号，零模型成本，失败不阻断）──
         video_type = ctx.video_metadata.get("video_type")
-        if not video_type and ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if not fast_visual and not video_type and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .avis import classify_video
                 print("  [路由] 免费信号类型探测...", flush=True)
@@ -491,11 +477,11 @@ def build_avis(ctx: ProcessingContext) -> bool:
         # ── 2. obj_tracks 对象轨迹层（L1 语义层）──
         #    主对象时间线运动轨迹 + 少移动对象记录；失败不阻断（降级为无轨迹）
         n_tracks = 0
-        if ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if need_tracks and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .avis import extract_obj_tracks
                 n_tracks = extract_obj_tracks(Path(ctx.local_video_path), avis_dir,
-                                              fps_target=5, max_objects=12, min_track_sec=0.6)
+                                              fps_target=3 if fast_visual else 5, max_objects=12, min_track_sec=0.6)
             except Exception as e:
                 print(f"  ⚠️ obj_tracks 提取失败（继续）: {e}", flush=True)
         if n_tracks:
@@ -522,7 +508,7 @@ def build_avis(ctx: ProcessingContext) -> bool:
         
         # ── 场景边界检测（PyAV MV / 帧差 fallback，零模型成本）──
         scene_boundaries = []
-        if ctx.local_video_path and os.path.exists(ctx.local_video_path):
+        if not fast_visual and ctx.local_video_path and os.path.exists(ctx.local_video_path):
             try:
                 from .scene_classifier import detect_scene_boundaries
                 scene_boundaries = detect_scene_boundaries(ctx.local_video_path)
@@ -1057,6 +1043,9 @@ def answer_questions(ctx: ProcessingContext) -> bool:
     Returns:
         是否成功
     """
+    if ctx.privacy_mode not in ("remote_answer", "remote_visual"):
+        return True
+
     if ctx.is_cancelled():
         ctx.add_error(ErrorCode.CANCELLED.value, "处理已取消", stage="llm")
         return False
@@ -1210,6 +1199,9 @@ def retranscribe_window(ctx: ProcessingContext, window: str, model: str = "base"
             s["end"] = round(s["end"] + a, 2)
             new_segs.append(s)
 
+    if not new_segs:
+        return 0
+
     # 替换窗口内的段（去重合并）
     old_segs = [s for s in ctx.avis.get("transcript", [])
                 if not (a <= s.get("start", 0) <= b)]
@@ -1238,6 +1230,9 @@ def focused_answer_loop(ctx: ProcessingContext, max_rounds: int = 3) -> bool:
     Returns:
         是否成功
     """
+    if ctx.privacy_mode not in ("remote_answer", "remote_visual"):
+        return True
+
     rounds = 0
     while rounds < max_rounds:
         rounds += 1
@@ -1337,12 +1332,17 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
     cost_llm = hit / 1e6 * 0.05 + miss / 1e6 * 1.5 + llm_out / 1e6 * 4.5
     cost_visual = vis_in / 1e6 * 0.2 + vis_out / 1e6 * 0.7
 
+    agent_usage = ctx.avis.get("metadata", {}).get("agent_usage")
+    if agent_usage is not None:
+        cost_llm = agent_usage["estimated_cost_cny_peak"]
+        cost_visual = 0.0
+
     # ── 完整语义层状态（base+clip 懒加载提示）──
     # 有 answers（本次已产出内容）且尚未建完整层 → suggest_layer=True
     # （Node 端据此提示用户可建完整层，之后任何问题秒答、更准）
     has_answers = bool(ctx.avis.get("answers"))
     layer_cached = _has_full_layer_cache(ctx)
-    suggest_layer = bool(has_answers and not layer_cached and ctx.level != "l0")
+    suggest_layer = bool(has_answers and not layer_cached and ctx.level != "l0" and not ctx.hybrid)
 
     # 路由分层信息（视频先验 + 问题意图 + 证据层次 + 升级路径）
     decision = ctx.avis.get("_routing", {})
@@ -1372,6 +1372,20 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
             "estimated_cost_cny": decision.get("estimated_cost_cny"),
             "budget_cny": decision.get("budget_cny"),
         })
+    if agent_usage is not None:
+        routing["evidence_agent"] = True
+        routing["frames_sent"] = ctx.avis["metadata"].get("agent_frames_sent", 0)
+        if ctx.hybrid:
+            routing["hybrid"] = True
+            routing["hybrid_rounds"] = ctx.avis["metadata"].get("hybrid", {}).get("rounds", [])
+        routing["budget_cny"] = ctx.budget_cny
+        from .router import classify_question
+        routing["question_routes"] = [
+            {"id": i, "intent": classify_question(a["question"]),
+             "answer_status": a["answer_status"],
+             "evidence_sources": sorted({e["source"] for e in a.get("evidence", [])})}
+            for i,a in enumerate(ctx.avis.get("answers", []), 1)
+        ]
     # 视频 profile（基础信号层）
     routing["video_profile"] = {
         "asr_coverage": ctx.video_metadata.get("asr_coverage", 0),
@@ -1417,7 +1431,8 @@ def assemble_result(ctx: ProcessingContext) -> Dict:
         "info_tokens": info_tok,
         "orig_frame_tokens": orig_tok,
         "token_compression_pct": round(100 * (1 - info_tok / orig_tok), 2) if orig_tok else 0,
-        "cost_cny": round(cost_llm + cost_visual, 5),
+        "cost_cny": round(cost_llm + cost_visual, 8 if agent_usage is not None else 5),
+        **({"usage": agent_usage, "cost_estimate_complete": not agent_usage["unknown_usage_requests"]} if agent_usage is not None else {}),
         "layer_cached": layer_cached,
         "suggest_layer": suggest_layer,
     }
@@ -1521,6 +1536,9 @@ def answer_from_layer(ctx: ProcessingContext) -> bool:
     Returns:
         是否成功（无层/失败时 False，由调用方决定是否降级）
     """
+    if ctx.privacy_mode not in ("remote_answer", "remote_visual"):
+        return True
+
     layer = _layer_dir(ctx)
     if not layer:
         return False
@@ -1542,6 +1560,7 @@ def answer_from_layer(ctx: ProcessingContext) -> bool:
         print("  ♻️  [语义层] 命中完整层，直接查层回答（不重跑管线）", flush=True)
 
         # 1b. 层内 base 转写（比 tiny 更准，优先用于定位）
+        tiny_transcript = ctx.avis.get("transcript", [])
         layer_transcript = []
         try:
             tr_path = os.path.join(layer, "transcript.jsonl")
@@ -1555,7 +1574,6 @@ def answer_from_layer(ctx: ProcessingContext) -> bool:
 
         # 合并 tiny（缓存）+ base（层内）转写用于定位：两份 ASR 各有盲区
         # （如 base 把"侄女"误转为"旨女儿"，tiny 则准确），合并可互补命中
-        tiny_transcript = ctx.avis.get("transcript", [])
         if layer_transcript and tiny_transcript:
             merged_for_locate = layer_transcript + [
                 s for s in tiny_transcript
