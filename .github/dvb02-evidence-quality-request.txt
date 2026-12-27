@@ -1,1 +1,1 @@
-User approved one three-way DeepSeek blind run 2026-12-27; conservative peak total CNY 1.2. Text-only 0.20, product A/B 1.00. No rerun.
+Authorized 2026-12-27 18:21 CST: one replacement same-batch three-way run; earlier peak CNY 0.029616, new cap 1.10, cumulative <= 1.2. Preflight and mock all 100 worker calls before API.

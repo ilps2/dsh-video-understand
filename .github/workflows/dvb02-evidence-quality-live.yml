@@ -39,18 +39,18 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/dvb02-results"
           python experiments/dynamic_video_bench/generate.py --out "$RUNNER_TEMP/dvb02" --workers 4
-          python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate
-      - name: Authorized actual DeepSeek question-only control (0.20 CNY)
+          python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate --old-sha dd599877bc527d103260e12ed63fb8a1ec5348b3 --new-sha cc576b39afce72f166d6d7654d6b865d3088ec71 --preflight
+      - name: Authorized actual DeepSeek question-only control (0.10 CNY)
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
         run: |
-          python experiments/dynamic_video_bench/no_video.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results/text-only.json" --engine-root published --run --budget-cny 0.2 > "$RUNNER_TEMP/question-only-aggregate.log"
+          python experiments/dynamic_video_bench/no_video.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results/text-only.json" --engine-root published --run --budget-cny 0.1 > "$RUNNER_TEMP/question-only-aggregate.log"
           python - <<'PY'
           import os,json
           from pathlib import Path
           x=json.loads((Path(os.environ["RUNNER_TEMP"])/"dvb02-results/text-only.json").read_text())["model_no_video"]
           u=x["usage"]
-          assert not x["stopped"] and not u["unknown_usage_requests"] and u["estimated_cost_cny_peak"]<=.2 and u["requests"]==50 and x["summary"]["missing"]==0, "Question-only control incomplete or usage unknown; stop before further calls"
+          assert not x["stopped"] and not u["unknown_usage_requests"] and u["estimated_cost_cny_peak"]<=.1 and u["requests"]==50 and x["summary"]["missing"]==0, "Question-only control incomplete or usage unknown; stop before further calls"
           print("Text-only control completed; conservative peak estimate",u["estimated_cost_cny_peak"])
           PY
       - name: Authorized released versus evidence-quality candidate comparison (1.00 CNY)
@@ -65,9 +65,9 @@ jobs:
           p=Path(os.environ["RUNNER_TEMP"])/"dvb02-results"
           a=json.loads((p/"results.json").read_text()); t=json.loads((p/"text-only.json").read_text())["model_no_video"]
           assert not a["stopped"] and not t["stopped"] and all(r["summary"]["completed_clips"]==50 and r["summary"]["missing"]==0 for r in a["reports"].values())
-          total=a["conservative_spend_cny"]+t["usage"]["estimated_cost_cny_peak"]
+          total=0.029616+a["conservative_spend_cny"]+t["usage"]["estimated_cost_cny_peak"]
           assert total<=1.2+1e-8
-          print("All three completed, total conservative peak CNY:",total)
+          print("All three completed, cumulative conservative peak CNY including prior control:",total)
           PY
       - uses: actions/upload-artifact@v4
         if: always()

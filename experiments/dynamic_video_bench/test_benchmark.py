@@ -78,4 +78,62 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual(b,{"confirmed":1,"confirmed_correct":1,"confirmed_wrong":0,"tentative":2,"tentative_correct":1,"tentative_wrong":1,"true_abstentions":1,"missing":0})
         self.assertEqual(d[1]["answer_status"],"partially_answered")
         self.assertFalse(d[1]["correct"]);self.assertTrue(d[1]["candidate_correct"])
+    def test_full_compare_entrypoint_no_network(self):
+        # Execute preflight and all 100 benchmark worker calls with a synthetic
+        # worker response. Distinct roots reproduce the prior directory bug.
+        import hashlib, os, sys, tempfile, contextlib, io
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import compare
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); dataset=root/"dataset"; dataset.mkdir()
+            (dataset/"private").mkdir();(dataset/"videos").mkdir()
+            old=root/"published";old.mkdir();new=root/"candidate";new.mkdir()
+            shas={str(old):"a"*40,str(new):"b"*40}
+            vids=[];qs=[];gold=[]
+            for i in range(50):
+                v=f"v{i:02d}";path=f"videos/{v}.mp4";data=v.encode()
+                (dataset/path).write_bytes(data)
+                vids.append({"id":v,"video":path,"duration_s":1,"sha256":hashlib.sha256(data).hexdigest()})
+                for j in range(2 if i<42 else 1):
+                    qid=f"{v}-q{j}";q={"video_id":v,"question_id":qid,"question_en":"What color?","modality":"visual"}
+                    qs.append(q);gold.append(dict(q,family="flash",pair_type="flash_color",pair_id=str(i//2),primary=j==0,
+                         answer={"type":"exact","canonical":"red"},evidence=[]))
+            (dataset/"manifest.json").write_text(json.dumps({"videos":vids}))
+            for file,rows in [(dataset/"questions.jsonl",qs),(dataset/"private/answers.jsonl",gold)]:
+                file.write_text("".join(json.dumps(x)+"\n" for x in rows))
+            worker_calls=[]
+            def fake_subprocess(args,**kwargs):
+                if args[0]=="git":
+                    return SimpleNamespace(stdout=shas[args[2]]+"\n" if args[3]=="rev-parse" else "")
+                self.assertEqual(Path(args[1]).name,"worker.py")
+                self.assertIn(args[2],shas)
+                body=json.loads(kwargs["input"]);path=Path(body["path"])
+                self.assertEqual(path.parent,dataset/"videos")
+                self.assertTrue(path.is_file());self.assertNotIn("private",json.dumps(body))
+                worker_calls.append((path.name,args[2]))
+                data={"elapsed_s":0.1,"usage":{"requests":1,"unknown_usage_requests":0,
+                    "estimated_cost_cny_peak":.001,"estimated_cost_cny_offpeak":.0005,
+                    "prompt_tokens":100,"completion_tokens":5,"prompt_cache_hit_tokens":0},
+                    "frames":1,"scan_s":.05,"engine_mode":"atlas_first","reviewed_questions":0,
+                    "warnings":[],"errors":[],"diagnostics":{},"stages":[],
+                    "answers":[{"answer":"red","status":"answered","evidence_s":[0.1]} for _ in body["questions"]]}
+                return SimpleNamespace(stdout=json.dumps(data))
+            args=["compare.py","--dataset",str(dataset),"--out",str(root/"out"),"--old-root",str(old),"--new-root",str(new),
+                  "--old-sha",shas[str(old)],"--new-sha",shas[str(new)]]
+            with patch.object(compare.subprocess,"run",side_effect=fake_subprocess),contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(sys,"argv",args+["--preflight"]),patch.dict(os.environ,{},clear=True):
+                    compare.main()
+                self.assertEqual(worker_calls,[])
+                with patch.object(sys,"argv",args+["--run","--budget-cny","1.0"]),patch.dict(os.environ,{"DEEPSEEK_API_KEY":"offline-test-key"},clear=True):
+                    compare.main()
+            self.assertEqual(len(worker_calls),100)
+            self.assertEqual(len(set(worker_calls)),100)
+            data=json.loads((root/"out/results.json").read_text())
+            self.assertIsNone(data["stopped"]);self.assertAlmostEqual(data["conservative_spend_cny"],.1)
+            for report in data["reports"].values():
+                self.assertEqual(report["summary"]["completed_clips"],50)
+                self.assertEqual(report["summary"]["correct"],92)
+                self.assertEqual(report["summary"]["missing"],0)
 if __name__=="__main__":unittest.main()
