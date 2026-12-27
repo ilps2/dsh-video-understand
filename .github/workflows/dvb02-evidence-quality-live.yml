@@ -1,0 +1,80 @@
+name: AVIS v0.2 three-way blind comparison
+on:
+  push:
+    branches: [benchmark/dvb02-evidence-quality-live]
+    paths: ['.github/dvb02-evidence-quality-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dd599877bc527d103260e12ed63fb8a1ec5348b3
+          path: published
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cc576b39afce72f166d6d7654d6b865d3088ec71
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare lightweight runtime and run regressions
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r candidate/engine/requirements-lite.txt pytest
+          (cd candidate && python -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py test/test_schema.py && node test/tools.test.mjs)
+          (cd experiments/dynamic_video_bench && python -m unittest -q test_benchmark.py)
+          python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+      - name: Generate and verify fresh 50 clips
+        run: |
+          mkdir -p "$RUNNER_TEMP/dvb02-results"
+          python experiments/dynamic_video_bench/generate.py --out "$RUNNER_TEMP/dvb02" --workers 4
+          python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate
+      - name: Authorized actual DeepSeek question-only control (0.20 CNY)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: |
+          python experiments/dynamic_video_bench/no_video.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results/text-only.json" --engine-root published --run --budget-cny 0.2 > "$RUNNER_TEMP/question-only-aggregate.log"
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          x=json.loads((Path(os.environ["RUNNER_TEMP"])/"dvb02-results/text-only.json").read_text())["model_no_video"]
+          u=x["usage"]
+          assert not x["stopped"] and not u["unknown_usage_requests"] and u["estimated_cost_cny_peak"]<=.2 and u["requests"]==50 and x["summary"]["missing"]==0, "Question-only control incomplete or usage unknown; stop before further calls"
+          print("Text-only control completed; conservative peak estimate",u["estimated_cost_cny_peak"])
+          PY
+      - name: Authorized released versus evidence-quality candidate comparison (1.00 CNY)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate --old-sha dd599877bc527d103260e12ed63fb8a1ec5348b3 --new-sha cc576b39afce72f166d6d7654d6b865d3088ec71 --run --budget-cny 1.0
+      - name: Validate actual coverage and total conservative budget
+        run: |
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"dvb02-results"
+          a=json.loads((p/"results.json").read_text()); t=json.loads((p/"text-only.json").read_text())["model_no_video"]
+          assert not a["stopped"] and not t["stopped"] and all(r["summary"]["completed_clips"]==50 and r["summary"]["missing"]==0 for r in a["reports"].values())
+          total=a["conservative_spend_cny"]+t["usage"]["estimated_cost_cny_peak"]
+          assert total<=1.2+1e-8
+          print("All three completed, total conservative peak CNY:",total)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb02-evidence-quality-results
+          path: |
+            ${{ runner.temp }}/dvb02-results/results.json
+            ${{ runner.temp }}/dvb02-results/text-only.json
+          retention-days: 3
+          if-no-files-found: ignore
