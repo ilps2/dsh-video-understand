@@ -120,7 +120,7 @@ class AtlasAgent(HybridAgent):
         # Use the concise time-oriented prompt validated in the independent single-image
         # experiment. Product-specific evidence IDs are resolved locally, not passed as
         # an additional reasoning/formatting requirement to the vision model.
-        prompt=(("These are selected original full frames from one long video; their timestamps are absolute source seconds. The overview locator is NOT evidence and is not included. Do not claim coverage of unseen parts of the video. " if prefix.get("long_detail") else "A single visual atlas summarizes one video. BASE is an actual sampled frame. ")+
+        prompt=(("These are selected original full frames from one long video; their timestamps are absolute source seconds. The overview locator is NOT evidence and is not included. When a question refers to a specific scene or action, verify that scene/action is actually visible in the cited frame; a related location sign or object in a different shot alone is not sufficient. Do not claim coverage of unseen parts of the video. " if prefix.get("long_detail") else "A single visual atlas summarizes one video. BASE is an actual sampled frame. ")+
                 ("" if prefix.get("long_detail") else "Other tiles are actual cropped regions at labeled timestamps. The region coordinates are normalized (left,top,right,bottom). ")+
                 "Identical sampled visual states may recur: sampled seconds and runs describe states, not unique objects. "
                 "Paths and track fragments are uncertain local motion hypotheses, not semantic identities. Direction labels are net displacement, not proof of every motion. "

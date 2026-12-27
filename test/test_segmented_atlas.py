@@ -119,3 +119,26 @@ def test_time_balanced_selection_reserves_early_distinct_state():
     tiles,segments,_=select_tiles(f,rate,duration)
     assert any(3<=t["t"]<4 for t in tiles)
     assert len([t for t in tiles if t["segment"]==1])<=TILES_PER_SEGMENT
+
+def test_recovery_neighbors_are_bounded_and_require_new_raw_evidence(tmp_path,monkeypatch):
+    c=ctx(tmp_path)
+    def overview(*_):
+        m=mock_overview()
+        m["tiles"][0]["neighbors"]=[13.0,11.0]
+        return m
+    monkeypatch.setattr("engine.segmented_atlas.build_overview",overview)
+    calls=[]
+    def transport(body,*_):
+        calls.append(body)
+        if len(calls)==1:return response({"locations":[{"id":1,"tile_ids":[1]}]})
+        if len(calls)==2:return response({"answers":[{"id":1,"answer":"","status":"insufficient_evidence","evidence_s":[],"needs_more":True}]})
+        return response({"answers":[{"id":1,"answer":"ABC","status":"answered","evidence_s":[13],"needs_more":False}]})
+    agent=SegmentedAtlasAgent(c,config=CFG,transport=transport)
+    def frames(times,detail,**kw):
+        assert kw["exact_pts"]
+        rows=[(agent.item("visual_l2",t,t,"Full sampled image."),(t,detail)) for t in times]
+        return [{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,raw","detail":"high"}} for _ in rows],rows
+    monkeypatch.setattr(agent,"make_frames",frames)
+    agent.run()
+    assert len(calls)==3 and agent.sent_frames==4
+    a=c.avis["answers"][0];assert a["answer_status"]=="answered" and a["evidence"][0]["start_s"]==13

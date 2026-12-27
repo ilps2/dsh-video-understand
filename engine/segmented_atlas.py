@@ -5,6 +5,7 @@ states within chronological segments; only selected original frames are
 eligible as answer evidence. No semantic local model or audio upload.
 """
 import base64
+import bisect
 import io
 import math
 from pathlib import Path
@@ -126,7 +127,19 @@ def select_tiles(frames,rate,duration):
         ids=[]
         for i in sorted(chosen):
             tid=len(tiles)+1;ids.append(tid)
-            tiles.append({"id":tid,"segment":sid,"t":round(i/rate,3),"index":i})
+            # Keep neighboring distinct-shot samples as local recovery hints.
+            # They were not displayed in the overview and can never be cited
+            # until the original frame is extracted and actually uploaded.
+            shot=max(0,bisect.bisect_right(cuts,i)-1)
+            neighbors=[]
+            for k in (shot-1,shot+1):
+                if 0<=k<len(cuts)-1:
+                    a,b=cuts[k],cuts[k+1]
+                    j=min(b-1,a+max(0,round(rate*.5))) if k>shot else max(a,b-1-round(rate*.5))
+                    if abs(j-i)/rate<=8 and 0<=j<n and float(np.mean(np.abs(f[i]-f[j])))>=8:
+                        neighbors.append(round(j/rate,3))
+            neighbors.sort(key=lambda t:abs(t-i/rate))
+            tiles.append({"id":tid,"segment":sid,"t":round(i/rate,3),"index":i,"neighbors":neighbors})
         out_segments.append({"id":sid,"start_s":round(l/rate,3),"end_s":round(min(duration,r/rate),3),"tiles":ids})
     return tiles,out_segments,len(cuts)-2
 
@@ -164,16 +177,31 @@ def parse_locators(obj,ids,tiles):
         result[row["id"]]=[valid[t] for t in found]
     return result
 
+def target_candidates(hits,round_no):
+    if not hits:return []
+    if round_no==0:return [round(hits[0]["t"],1)]
+    # Nearby distinct scenes are useful where the overview showed a related
+    # sign/object but not the exact shot referenced by the question. A second
+    # model-selected tile remains an alternative even if no adjacent shot.
+    vals=[round(t,1) for t in hits[0].get("neighbors",[])]
+    vals += [round(t["t"],1) for t in hits[1:]]
+    return [t for t in dict.fromkeys(vals) if t!=round(hits[0]["t"],1)]
+
 def target_groups(locators,pending,limit=MAX_IMAGES_PER_CALL,round_no=0):
-    """One primary tile for each question before alternate tiles; bounded batch."""
-    times=[];ids=[]
+    """One primary tile per question before additional recovery frames."""
+    times=[];ids=[];options={i:target_candidates(locators.get(i,[]),round_no) for i in pending}
+    if limit<=0:return [],[]
     for i in pending:
-        hits=locators.get(i,[])
-        if len(hits)<=round_no:continue
-        t=round(hits[round_no]["t"],1)
+        if not options[i]:continue
+        t=options[i][0]
         if t not in times and len(times)>=limit:continue
         if t not in times:times.append(t)
         ids.append(i)
+    if round_no:
+        for depth in range(1,3):
+            for i in ids:
+                if depth<len(options[i]) and options[i][depth] not in times and len(times)<limit:
+                    times.append(options[i][depth])
     return ids,times
 
 class SegmentedAtlasAgent(AtlasAgent):
@@ -204,7 +232,7 @@ class SegmentedAtlasAgent(AtlasAgent):
                 for step in range(min(2,self.ctx.max_rounds-1)):
                     if self.meter.unknown or self.ctx.is_cancelled() or not remaining:break
                     fresh=[i for i in remaining if attempts[i]==0]
-                    pending=fresh or [i for i in remaining if attempts[i]==1 and len(locators[i])>1]
+                    pending=fresh or [i for i in remaining if attempts[i]==1 and bool(target_candidates(locators[i],1))]
                     if not pending:break
                     alt=not bool(fresh)
                     ids,times=target_groups(locators,pending,min(MAX_IMAGES_PER_CALL,MAX_FRAMES-self.sent_frames),int(alt))
@@ -218,7 +246,7 @@ class SegmentedAtlasAgent(AtlasAgent):
                     allowed={r["id"] for r,_ in rows}
                     # Cannot answer questions whose own selected frame failed to decode.
                     actual={key[0] for _,key in rows}
-                    ids=[i for i in ids if round(locators[i][int(alt)]["t"],1) in actual]
+                    ids=[i for i in ids if any(t in actual for t in target_candidates(locators[i],int(alt)))]
                     if not ids:
                         for r,_ in rows:
                             if r["id"] not in old_ids:self.items.pop(r["id"],None)
@@ -235,7 +263,7 @@ class SegmentedAtlasAgent(AtlasAgent):
                     for i in ids:
                         first=answers[i];attempts[i]+=1
                         answers[i]=choose_review(first,out[i],allowed,meta["fps"]) if alt else out[i]
-                    remaining=[i for i in remaining if answers[i]["answer_status"]!="answered" and (attempts[i]==0 or attempts[i]==1 and len(locators[i])>1)]
+                    remaining=[i for i in remaining if answers[i]["answer_status"]!="answered" and (attempts[i]==0 or attempts[i]==1 and bool(target_candidates(locators[i],1)))]
             else:self.ctx.add_warning("HYBRID_USAGE_UNKNOWN","用量缺失，停止付费定位",stage="hybrid")
         except BudgetStop as e:self.ctx.add_warning("HYBRID_BUDGET_OR_CANCELLED",str(e),stage="hybrid")
         except urllib.error.HTTPError as e:self.ctx.add_warning("HYBRID_REQUEST_FAILED",f"DeepSeek HTTP {int(e.code)}: request failed",stage="hybrid")
