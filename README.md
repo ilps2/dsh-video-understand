@@ -117,6 +117,8 @@ DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hyb
 - 模型输出简明答案及可见样本时间戳，插件在本地映射证据 ID，拒绝不存在的时间引用。通用问题与事实需要可核验实际图像引用；序列、计数和运动需要多个实际时间点。局部图和轨迹不能作为未观察时间段的证明。重复视频的传统轻量索引可以复用小型 JSON 缓存；Atlas 图在一次运行内生成和清理，不写入长期图像缓存。
 - 默认不启动 ASR、CLIP、YOLO、不发外部图搜请求。需要语音证据时明确开启可选 ASR；不上传完整 MP4 或原始音频。
 - 各轮共用峰时估算预算、实际 API usage，缺用量时停止补帧。输出 `avis.metadata.hybrid` 含本地扫描、候选数、轮次、题目和上传帧时间。
+- 时间证据按题型核验：首次出现/消失需要实际可见的前后样本夹住边界；事件顺序需分别给出可区分的事件观察。只有抽样证据，不能证明所有未观察时刻。补帧按候选边界优先成组选择，保留原 Atlas 供复核，候选答案不自动成为最终答案。原帧时间读取 FFmpeg 输出 PTS。
+- `avis.metadata.hybrid.evidence_diagnostics` 记录首轮/复核/最终原因码、匹配时间数量及是否提出补帧，不记录候选答案正文；区分模型主动弃答、时间引用无效、边界未被夹住、缺少不同事件观察、预算/调用中止等情况。
 - 离线诊断：`python experiments/benchmark_event_locator.py --dataset /path/to/DynamicVideoBench50/dataset`，比较固定帧、旧定位和新版定位的标注区间覆盖率，不向模型提供答案、不调用任何 API。覆盖率不是模型准确率。
 - 真模型对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认仅验证题库；显式添加 `--run --budget-cny 3` 才调用模型（同一批92道视觉题，固定8/24帧与 Hybrid、端到端时延与费用）。只有准确率和每正确题成本的真实对照才能证明优势。此前单图实验：50段92道程序化视觉题，Atlas 91.3%、2.12秒、¥0.083 闲时估算，Lite Hybrid 87.0%、4.39秒、¥0.409；[可复查实验](https://github.com/ilps2/dsh-video-understand/actions/runs/52077580708)。此结果仅为程序化合成视频，不是通用真实视频保证。
 
