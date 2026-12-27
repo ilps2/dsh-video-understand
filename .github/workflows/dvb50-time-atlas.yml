@@ -1,0 +1,43 @@
+name: AVIS Time Atlas versus Lite Hybrid one-time blind test
+on:
+  push:
+    branches: [benchmark/dvb50-time-atlas]
+    paths: ['.github/dvb50-atlas-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare separate minimal runtimes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r engine/requirements-lite.txt Pillow
+          python -m venv "$RUNNER_TEMP/lite-env"
+          "$RUNNER_TEMP/lite-env/bin/python" -m pip install -r engine/requirements-lite.txt pytest
+          "$RUNNER_TEMP/lite-env/bin/python" -m pytest -q test/test_event_index.py test/test_hybrid_agent.py
+          "$RUNNER_TEMP/lite-env/bin/python" -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('PIL','cv2','faster_whisper','torch','transformers','ultralytics'))"
+      - name: Generate fresh blind videos and verify
+        run: |
+          python experiments/lite_compare/generate.py --out "$RUNNER_TEMP/dvb-atlas" --workers 3
+          python experiments/time_atlas/run_atlas_compare.py --dataset "$RUNNER_TEMP/dvb-atlas" --out "$RUNNER_TEMP/dvb-atlas-results" --lite-python "$RUNNER_TEMP/lite-env/bin/python"
+      - name: Run authorized real model comparison
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/time_atlas/run_atlas_compare.py --dataset "$RUNNER_TEMP/dvb-atlas" --out "$RUNNER_TEMP/dvb-atlas-results" --lite-python "$RUNNER_TEMP/lite-env/bin/python" --run --budget-cny 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-time-atlas-results
+          path: ${{ runner.temp }}/dvb-atlas-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
