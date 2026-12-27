@@ -51,5 +51,5 @@ jobs:
       - run: |
           python -m venv .ci-lite
           .ci-lite/bin/python -m pip install -r engine/requirements-lite.txt pytest
-          .ci-lite/bin/python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp','PIL'))"
-          .ci-lite/bin/python -m pytest -q test/test_hybrid_agent.py test/test_event_index.py
+          .ci-lite/bin/python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+          .ci-lite/bin/python -m pytest -q test/test_hybrid_agent.py test/test_event_index.py test/test_atlas_agent.py

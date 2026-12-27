@@ -115,7 +115,7 @@ report('yt-dlp', LITE_MODE ? OPTIONAL : CORE, ytdlpOk, ytdlpOk ? `yt-dlp 可用`
 
 // 4. pip 依赖（在检测到的 Python 里）
 const PIP_MIRROR = '-i https://pypi.tuna.tsinghua.edu.cn/simple'
-const coreMods = LITE_MODE ? [{mod:'numpy',pip:'numpy'},{mod:'xxhash',pip:'xxhash'}] : [
+const coreMods = LITE_MODE ? [{mod:'numpy',pip:'numpy'},{mod:'xxhash',pip:'xxhash'},{mod:'PIL',pip:'Pillow'}] : [
   { mod: 'faster_whisper', pip: 'faster-whisper' },
   { mod: 'cv2', pip: 'opencv-python-headless' },
   // scene_classifier imports pandas for its weight table; without it the encode stage
@@ -134,7 +134,7 @@ if (py) {
     if (!r.ok) missingCore.push(m.pip)
   }
   report('pip-core', CORE, missingCore.length === 0,
-    missingCore.length === 0 ? (LITE_MODE ? '轻量视觉依赖齐全（NumPy / xxhash）' : 'L0 核心依赖齐全（faster-whisper / opencv / pandas）') : `缺少核心依赖: ${missingCore.join(', ')}`,
+    missingCore.length === 0 ? (LITE_MODE ? '轻量视觉依赖齐全（NumPy / xxhash / Pillow）' : 'L0 核心依赖齐全（faster-whisper / opencv / pandas）') : `缺少核心依赖: ${missingCore.join(', ')}`,
     missingCore.length ? `${py.python} -m pip install ${missingCore.join(' ')} ${PIP_MIRROR}` : null)
 
   const missingLayer = layerMods.filter((m) => !pyImport(py.python, m.mod).ok).map((m) => m.pip)

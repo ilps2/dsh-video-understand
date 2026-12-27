@@ -67,7 +67,7 @@ AVIS 的视频解码、语音转写、场景与轨迹抽取均在本地进行。
 | window | string | L2 时间窗，如 `10-30` 或秒数（auto=轨迹最活跃30s） |
 | budgetCny | number | 预算（元）；普通模式仅视觉升级估算，Agent 模式为所有 API 调用的峰时保守估算限制 |
 | buildLayer | boolean | 经用户同意后建完整 base+CLIP 层；复用缓存 |
-| hybrid | boolean | 实验性低成本初筛及自适应关键帧复核；与 evidenceAgent 互斥，默认 false |
+| hybrid | boolean | 时空压缩图优先及按需关键帧复核；与 evidenceAgent 互斥，默认 false |
 | evidenceAgent | boolean | 实验性 AVIS Evidence Agent，默认 false；使用官方 DeepSeek Flash |
 | privacyMode | string | 数据流控制见上表 |
 
@@ -95,14 +95,14 @@ DSH 参数示例：`{"target":"/path/video.mp4","questions":["说了什么？","
 
 官方参考：[1214 更新](https://api-docs.deepseek.com/news/news261214/) · [图像](https://api-docs.deepseek.com/guides/vision/) · [工具调用](https://api-docs.deepseek.com/guides/tool_calls/) · [计费](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。
 
-### 实验性 Hybrid：轻量图片模型视频理解
+### Hybrid：时空压缩图优先的轻量视频理解
 
 AVIS 的定位是利用图片模型理解视频，而不是依赖原生视频输入。原生视频 API 仅作为外部成本、延迟、准确率对照。首个 Hybrid 适配器是官方 DeepSeek Flash；保留原有 MiMo 普通模式以及 Evidence Agent，其他图像模型需验证后接入。
 
 **轻量本地 MP4 模式不需要安装任何视觉/语音模型权重**。已有 Python 3.9+、FFmpeg / FFprobe 即可：
 
 ```bash
-python -m pip install -r engine/requirements-lite.txt  # 仅 NumPy + xxhash
+python -m pip install -r engine/requirements-lite.txt  # NumPy + xxhash + Pillow（仅渲染）
 python engine/understand_video.py ./video.mp4 --no-download --hybrid \
   --level l2 --privacy-mode remote_visual --budget-cny 0.15 \
   --ask "有几个不同物体出现？" --ask "屏幕显示的代码是什么？" --json
@@ -110,16 +110,15 @@ python engine/understand_video.py ./video.mp4 --no-download --hybrid \
 
 DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hybrid":true,"level":"l2","privacyMode":"remote_visual","budgetCny":0.15}`。插件按调用的模式懒安装依赖；本地 Hybrid 使用 lite，URL 才增加 yt-dlp；`hybridAsr:true` / `--hybrid-asr` 显式启用可选 ASR 扩展（可能下载语音权重）。需要旧模式或完整语义层时才使用对应完整依赖；默认 Hybrid 不提示构建 CLIP；npm 包不再内含 YOLO 权重，高级轨迹语义标签可通过环境变量 `AVIS_YOLO_MODEL` 指向自行准备的可选权重。可使用 `npx dsh-video-understand doctor --lite --fix` 安装轻量环境。
 
-- FFmpeg 降采样 RGB，本地按重叠时间段计算局部新颖度与帧变化；最多 6 fps / 4800 低分辨率样本、45 秒解码超时。长视频降低本地采样率，不能保证捕获所有短事件。
-- 初筛最多 8 张代表帧和关键变化帧；时序、计数及证据不足的题进入复核，按事件前后连续小帧组取证。最多 24 张上传图像（含裁剪），所有已支持的简单题不重复调用。
-- 只在短视频追踪问题启用 NumPy 静态背景差分、连通区域、颜色/速度匹配与短间隔关联。模型可定位画面中的特定计数线，本地回传过线时间候选供复核，不把运动碎片直接等同真实对象 ID 或最终数量；动态镜头和长遮挡可能失败。
-- OCR 复核按候选变化区域或模型返回的归一化区域裁剪原始帧，高清局部图与全图时间标注分开；模型不能使用超出画面的未观察内容。
-- 单一图像事实只需可见证据；先后、计数和运动等结论仍要求多个时点，不确认时明确返回证据不足。候选和之前的模型观察均为非指令数据。
-- 重复提问复用按视频 SHA-256、时间窗、模式和版本区分的小型 JSON 事件索引（单条小于 512 KiB，无像素、无模型权重）。本地事件扫描和 API 请求都计入端到端耗时。
+- 在明确允许视觉上传的 Hybrid 路径，符合条件的横屏短/中长视频（≤180 秒、未指定独立时间窗）默认使用 **Time Atlas 时空压缩图**：FFmpeg + NumPy 低分辨率扫描，场景背景、去重后的真实局部画面、时间/出现段数、近似轨迹汇集为一张图；Pillow 仅负责渲染，不需要视觉权重。最多 6 fps / 720 样本，超长或不适配画面、指定时间窗、音频/混合问题则走已有轻量事件索引路径。明确的采样不足不是完整视频证据。
+- 精细文字问题首轮附加最多两张原分辨率（长边上限 1800）全图/局部高清图；其他问题仅发送一张 Atlas。只有模型自报证据不足、引用不合法或需要多时间点而引用不足时才进行最多六张定向原帧复核，同次运行共享本地候选索引。
+- 计数/追踪问题使用局部背景差分、连通区域和颜色/速度关联；紧凑轨迹时间与坐标、可见线候选及过线假设辅助模型，不把运动片段等同真实对象身份或最终数量。不能可靠处理动态镜头、严重遮挡或任意相似对象时，应保留证据不足。
+- 未匹配的视觉证据、过长/复杂视频或 Atlas 本地生成失败时保留原 Hybrid 逻辑（8 张初筛，最多 24 张图）；明确的时间窗不扩展；一旦发起模型调用则不会因错误自动重跑付费路径。
+- 通用问题与事实需要可核验实际图像引用；序列、计数和运动需要多个实际时间点。局部图和轨迹不能作为未观察时间段的证明。重复视频的传统轻量索引可以复用小型 JSON 缓存；Atlas 图在一次运行内生成和清理，不写入长期图像缓存。
 - 默认不启动 ASR、CLIP、YOLO、不发外部图搜请求。需要语音证据时明确开启可选 ASR；不上传完整 MP4 或原始音频。
 - 各轮共用峰时估算预算、实际 API usage，缺用量时停止补帧。输出 `avis.metadata.hybrid` 含本地扫描、候选数、轮次、题目和上传帧时间。
 - 离线诊断：`python experiments/benchmark_event_locator.py --dataset /path/to/DynamicVideoBench50/dataset`，比较固定帧、旧定位和新版定位的标注区间覆盖率，不向模型提供答案、不调用任何 API。覆盖率不是模型准确率。
-- 真模型对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认仅验证题库；显式添加 `--run --budget-cny 3` 才调用模型（同一批92道视觉题，固定8/24帧与 Hybrid、端到端时延与费用）。只有准确率和每正确题成本的真实对照才能证明优势。
+- 真模型对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认仅验证题库；显式添加 `--run --budget-cny 3` 才调用模型（同一批92道视觉题，固定8/24帧与 Hybrid、端到端时延与费用）。只有准确率和每正确题成本的真实对照才能证明优势。此前单图实验：50段92道程序化视觉题，Atlas 91.3%、2.12秒、¥0.083 闲时估算，Lite Hybrid 87.0%、4.39秒、¥0.409；[可复查实验](https://github.com/ilps2/dsh-video-understand/actions/runs/52077580708)。此结果仅为程序化合成视频，不是通用真实视频保证。
 
 ### 可复现基准
 

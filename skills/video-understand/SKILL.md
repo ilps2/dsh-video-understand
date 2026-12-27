@@ -33,7 +33,7 @@ description: 低成本视频理解。用户要求理解/总结/分析视频（B�
 - `noDownload`：本地文件置 true
 - `level`：l0(纯ASR) / l1(信息层+轨迹) / l2(视觉)；默认按问题意图自动路由
 - `budgetCny`：预算（元），Agent 模式对全部 API 调用进行峰时估算拦截；普通模式仅限制视觉升级。
-- `hybrid`：可选 true，官方 DeepSeek Flash 的轻量事件索引和关键帧复核；与 evidenceAgent 互斥。需要视觉时明确 level=l1/l2 且 privacyMode=remote_visual。默认无 ASR/CLIP/YOLO 权重下载；若确需语音且用户同意额外依赖则设 hybridAsr=true。
+- `hybrid`：可选 true，官方 DeepSeek Flash 的时空压缩图优先与按需关键帧复核（不适配视频回退轻量事件索引）；与 evidenceAgent 互斥。需要视觉时明确 level=l1/l2 且 privacyMode=remote_visual。默认无 ASR/CLIP/YOLO 权重下载；若确需语音且用户同意额外依赖则设 hybridAsr=true。
 - `evidenceAgent`：可选 true，使用官方 DeepSeek Flash 主动取证（实验功能）。
 - `privacyMode`：远程文本 remote_answer、远程选帧 remote_visual、本地抽取 local_extract/fully_local。L0 默认远程文本；L1/L2 默认允许选帧，显式隐私设置优先。
 - `window`：L2 指定时间窗（如 "10-30"），定点问题时可不传（自动定位）

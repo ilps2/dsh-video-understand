@@ -352,7 +352,10 @@ class HybridAgent(EvidenceAgent):
 
 def run_hybrid(ctx,layer=None):
     if ctx.privacy_mode not in ("remote_answer","remote_visual"):return True
-    try:return HybridAgent(ctx,layer).run()
+    try:
+        from .atlas_agent import AtlasAgent, eligible
+        agent=AtlasAgent if eligible(ctx) else HybridAgent
+        return agent(ctx,layer).run()
     except ValueError as e:
         ctx.add_error(ErrorCode.INVALID_REQUEST.value,str(e),stage="hybrid")
         return False

@@ -22,10 +22,10 @@ export const VENV_PY = IS_WIN
   : path.join(PLUGIN_ROOT, '.venv', 'bin', 'python3')
 
 const PROFILES = {
-  lite: { requirements: 'requirements-lite.txt', mods: ['numpy', 'xxhash'] },
-  'lite-url': { requirements: 'requirements-lite-url.txt', mods: ['numpy', 'xxhash', 'yt_dlp'] },
-  asr: { requirements: 'requirements-asr.txt', mods: ['numpy', 'xxhash', 'faster_whisper', 'av'] },
-  'asr-url': { requirements: 'requirements-asr-url.txt', mods: ['numpy', 'xxhash', 'yt_dlp', 'faster_whisper', 'av'] },
+  lite: { requirements: 'requirements-lite.txt', mods: ['numpy', 'xxhash', 'PIL'] },
+  'lite-url': { requirements: 'requirements-lite-url.txt', mods: ['numpy', 'xxhash', 'PIL', 'yt_dlp'] },
+  asr: { requirements: 'requirements-asr.txt', mods: ['numpy', 'xxhash', 'PIL', 'faster_whisper', 'av'] },
+  'asr-url': { requirements: 'requirements-asr-url.txt', mods: ['numpy', 'xxhash', 'PIL', 'yt_dlp', 'faster_whisper', 'av'] },
   full: { requirements: 'requirements.txt', mods: ['faster_whisper', 'cv2', 'yt_dlp', 'numpy', 'PIL', 'xxhash', 'pandas', 'av'] },
 }
 function profileConfig(profile) {
