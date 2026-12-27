@@ -100,6 +100,18 @@ jobs:
           test -z "$(git status --porcelain)"
       - name: Publish with npm trusted publishing (OIDC)
         run: npm publish --ignore-scripts --access public --tag latest
-      - name: Verify published version
+      - name: Verify published version (allow registry processing)
         run: |
-          npm view "dsh-video-understand@$(node -p 'require("./package.json").version')" version --json
+          version="$(node -p 'require("./package.json").version')"
+          for attempt in $(seq 1 18); do
+            if actual="$(npm view "dsh-video-understand@$version" version --prefer-online --fetch-retries=0 --fetch-timeout=10000 2>/dev/null)" &&
+               latest="$(npm view dsh-video-understand dist-tags.latest --prefer-online --fetch-retries=0 --fetch-timeout=10000 2>/dev/null)" &&
+               [ "$actual" = "$version" ] && [ "$latest" = "$version" ]; then
+              echo "Verified public npm version and latest: $version"
+              exit 0
+            fi
+            echo "Waiting for npm registry processing ($attempt/18)"
+            if [ "$attempt" -lt 18 ]; then sleep 15; fi
+          done
+          echo "::warning::npm accepted the publish but public verification is still pending; check the registry before retrying any release."
+          exit 1
