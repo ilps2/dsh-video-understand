@@ -364,6 +364,13 @@ def run_hybrid(ctx,layer=None):
     try:
         from .atlas_agent import AtlasAgent, eligible
         agent=AtlasAgent if eligible(ctx) else HybridAgent
+        # Keep optional lightweight image dependencies lazy for legacy routes.
+        d=ctx.video_metadata.get("duration_s",0)
+        if agent is HybridAgent and ctx.hybrid and ctx.privacy_mode=="remote_visual" and type(d) in (int,float) and d>180:
+            try:
+                from .segmented_atlas import SegmentedAtlasAgent, eligible_long
+                if eligible_long(ctx):agent=SegmentedAtlasAgent
+            except ImportError:pass
         return agent(ctx,layer).run()
     except ValueError as e:
         ctx.add_error(ErrorCode.INVALID_REQUEST.value,str(e),stage="hybrid")
