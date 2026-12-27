@@ -3,7 +3,7 @@ import argparse,collections,hashlib,json,math,os,statistics,subprocess,sys,time
 from pathlib import Path
 from score import score,ledger,read_jsonl,exact
 MODES=("baseline","candidate")
-LOCAL_REASONS={"NO_VALID_TIMESTAMP","MISSING_DISTINCT_TIMESTAMPS","UNBRACKETED_TRANSITION","MISSING_DISTINCT_EVENT_OBSERVATIONS","REVIEW_NO_NEW_EVIDENCE","OTHER_LOCAL_REJECTION"}
+LOCAL_REASONS={"NO_VALID_TIMESTAMP","MISSING_DISTINCT_TIMESTAMPS","UNBRACKETED_TRANSITION","MISSING_DISTINCT_EVENT_OBSERVATIONS","REVIEW_NO_NEW_EVIDENCE","OTHER_LOCAL_REJECTION","TIMING_NOT_NEAR_EVIDENCE","ABSENCE_NOT_PROVEN","CONFLICTING_CANDIDATES","APPROXIMATE_STATE_ONLY"}
 def run_clip(path,qs,root,budget,mode,v,gold):
     start=time.monotonic()
     rec={"request_id":mode+"-"+v["id"],"video_id":v["id"],"duration_s":v["duration_s"]}
@@ -26,7 +26,7 @@ def run_clip(path,qs,root,budget,mode,v,gold):
     rows=[];diag=[]
     for n,(q,a) in enumerate(zip(qs,data["answers"]),1):
         qid=q["question_id"];key=str(n)
-        rows.append({"question_id":qid,"answer":a["answer"],"status":"answered" if a["status"]=="answered" else "insufficient_evidence","evidence_s":a["evidence_s"]})
+        rows.append({"question_id":qid,"answer":a["answer"],"status":a["status"],"evidence_quality":a.get("evidence_quality"),"evidence_s":a["evidence_s"]})
         trace=[]
         for pos,stage in enumerate(data["stages"]):
             if key not in stage:continue
@@ -35,26 +35,48 @@ def run_clip(path,qs,root,budget,mode,v,gold):
             # or expected answer/timestamps in the output file or logs.
             trace.append({"stage":"screen" if pos==0 else "review","reason":d["reason"],"candidate_correct":exact(d["candidate"],gold[qid]["answer"]),
                           "model_answered":d["model_answered"],"needs_more":d["needs_more"],"matched_times":d["matched_times"]})
-        final_reason="ACCEPTED" if a["status"]=="answered" else data["diagnostics"].get("final",{}).get(key) or (trace[-1]["reason"] if trace else "NO_RESPONSE")
-        if a["status"]!="answered" and final_reason=="ACCEPTED":final_reason="REVIEW_NO_NEW_EVIDENCE"
-        if trace and trace[-1]["stage"]=="review" and trace[-1]["reason"]=="ACCEPTED" and a["status"]!="answered":trace[-1]["reason"]="REVIEW_NO_NEW_EVIDENCE"
-        diag.append({"question_id":qid,"stages":trace,"final_reason":final_reason})
+        final_reason=a.get("evidence_reason") or ("ACCEPTED" if a["status"]=="answered" else data["diagnostics"].get("final",{}).get(key) or (trace[-1]["reason"] if trace else "NO_RESPONSE"))
+        if a["status"]=="insufficient_evidence" and final_reason=="ACCEPTED":final_reason="REVIEW_NO_NEW_EVIDENCE"
+        if trace and trace[-1]["stage"]=="review" and trace[-1]["reason"]=="ACCEPTED" and a["status"]=="insufficient_evidence" and final_reason=="REVIEW_NO_NEW_EVIDENCE":trace[-1]["reason"]="REVIEW_NO_NEW_EVIDENCE"
+        diag.append({"question_id":qid,"stages":trace,"final_reason":final_reason,"final_status":a["status"],"evidence_quality":a.get("evidence_quality")})
     rec["diagnostics"]=diag
     return rows,rec,peak
 
 def diag_summary(calls):
-    result={"screen_reasons":collections.Counter(),"review_reasons":collections.Counter(),"final_reasons":collections.Counter(),"screen_correct_local_reject":0,"unanswered_with_correct_candidate":0,"unanswered_with_correct_locally_rejected_candidate":0}
+    result={"screen_reasons":collections.Counter(),"review_reasons":collections.Counter(),"final_reasons":collections.Counter(),"final_statuses":collections.Counter(),"screen_correct_local_reject":0,"unanswered_with_correct_candidate":0,"unanswered_with_correct_locally_rejected_candidate":0}
     for call in calls:
         for d in call.get("diagnostics",[]):
             result["final_reasons"][d["final_reason"]]+=1
+            result["final_statuses"][d["final_status"]]+=1
             for t in d["stages"]:
                 result[t["stage"]+"_reasons"][t["reason"]]+=1
                 if t["stage"]=="screen" and t["reason"] in LOCAL_REASONS and t["candidate_correct"] and t["model_answered"] and not t["needs_more"]:
                     result["screen_correct_local_reject"]+=1
-            if d["final_reason"]!="ACCEPTED":
+            if d["final_status"] not in ("answered","partially_answered"):
                 if any(t["candidate_correct"] for t in d["stages"]):result["unanswered_with_correct_candidate"]+=1
                 if any(t["candidate_correct"] and t["reason"] in LOCAL_REASONS and t["model_answered"] and not t["needs_more"] for t in d["stages"]):result["unanswered_with_correct_locally_rejected_candidate"]+=1
     return result
+
+def grade_tiers(gold,preds):
+    # Preserve the original strict status and report tentative accuracy
+    # separately. A tentative correct answer is not a confirmed correct answer.
+    def mapped(inclusive):
+        allowed={"answered","partially_answered"} if inclusive else {"answered"}
+        return [dict(p,status="answered" if p["status"] in allowed else "insufficient_evidence") for p in preds]
+    strict,strict_d=score(gold,mapped(False))
+    incl,incl_d=score(gold,mapped(True))
+    raw={p["question_id"]:p for p in preds}
+    details=[]
+    for a,b in zip(strict_d,incl_d):
+        p=raw.get(a["question_id"],{})
+        details.append(dict(a,answer_status=p.get("status","missing"),evidence_quality=p.get("evidence_quality"),candidate_correct=b["correct"]))
+    partial=[d for d in details if d["answer_status"]=="partially_answered"]
+    breakdown={"confirmed":strict["answered"],"confirmed_correct":strict["correct"],
+               "confirmed_wrong":strict["answered"]-strict["correct"],"tentative":len(partial),
+               "tentative_correct":sum(d["candidate_correct"] for d in partial),
+               "tentative_wrong":sum(not d["candidate_correct"] for d in partial),
+               "true_abstentions":incl["insufficient"],"missing":incl["missing"]}
+    return strict,incl,breakdown,details
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -86,12 +108,13 @@ def main():
     def save():
         reports={}
         for m in MODES:
-            s,d=score(gold,pred[m]);valid=[c for c in calls[m] if c.get("cost_cny") is not None]
+            s,inclusive,breakdown,d=grade_tiers(gold,pred[m]);valid=[c for c in calls[m] if c.get("cost_cny") is not None]
             lat=[c["elapsed_s"] for c in valid]
             s.update(request_ledger=ledger(valid,s["correct"]),conservative_total_cny=sum(c["conservative_cost_cny"] for c in valid),
                      p50_elapsed_s=statistics.median(lat) if lat else None,p95_elapsed_s=sorted(lat)[math.ceil(.95*len(lat))-1] if lat else None,
                      reason_summary=diag_summary(calls[m]),completed_clips=len(valid))
-            reports[m]={"summary":s,"per_question":d,"calls":calls[m]}
+            inclusive["request_ledger"]=ledger(valid,inclusive["correct"])
+            reports[m]={"summary":s,"inclusive_summary":inclusive,"answer_breakdown":breakdown,"per_question":d,"calls":calls[m]}
         out={"versions":{"baseline":a.old_sha,"candidate":a.new_sha},"model":"deepseek-flash","videos":50,"questions":92,"budget_cny":a.budget_cny,
              "stopped":stopped,"conservative_spend_cny":round(spent,8),"wall_s":time.monotonic()-started,"reports":reports}
         tmp=a.out/"results.tmp";tmp.write_text(json.dumps(out,indent=2),encoding="utf-8");tmp.replace(a.out/"results.json")

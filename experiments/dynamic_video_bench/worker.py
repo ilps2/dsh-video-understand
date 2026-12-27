@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="avis-temporal-eval-") as tmp:
         result=run_pipeline(ctx)
     elapsed=time.monotonic()-start
     md=result.get("avis",{}).get("metadata",{}).get("hybrid",{})
-    answers=[{"answer":a["answer"],"status":a["answer_status"],"evidence_s":[e["start_s"] for e in a.get("evidence",[]) if e["source"].startswith("visual_")]} for a in result.get("answers",[])]
+    answers=[{"answer":a["answer"],"status":a["answer_status"],"evidence_quality":a.get("evidence_quality"),"evidence_reason":a.get("evidence_reason"),"evidence_s":[e["start_s"] for e in a.get("evidence",[]) if e["source"].startswith("visual_")]} for a in result.get("answers",[])]
     # Private stdout pipe to evaluator only. No candidate answer text in artifacts.
     print(json.dumps({"elapsed_s":elapsed,"usage":result.get("usage") or {},"frames":result.get("routing",{}).get("frames_sent",0),
                       "scan_s":md.get("scan",{}).get("elapsed_s",0),"engine_mode":md.get("mode"),

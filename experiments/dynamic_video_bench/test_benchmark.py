@@ -66,4 +66,16 @@ class TestBenchmark(unittest.TestCase):
         self.assertEqual(summary["correct"],1)
         self.assertEqual(summary["evidence_eligible"],0)
         self.assertEqual(summary["absence_controls"]["false_claims"],0)
+    def test_tentative_answers_separate_metrics(self):
+        from compare import grade_tiers
+        def g(i):
+            return {"question_id":str(i),"family":"flash","modality":"visual","pair_id":"p","primary":False,
+                    "answer":{"type":"exact","canonical":"red"},"evidence":[]}
+        preds=[{"question_id":"1","status":"answered","answer":"red"},{"question_id":"2","status":"partially_answered","answer":"red"},
+               {"question_id":"3","status":"partially_answered","answer":"blue"},{"question_id":"4","status":"insufficient_evidence","answer":"red"}]
+        strict,incl,b,d=grade_tiers([g(i) for i in range(1,5)],preds)
+        self.assertEqual(strict["correct"],1);self.assertEqual(incl["correct"],2)
+        self.assertEqual(b,{"confirmed":1,"confirmed_correct":1,"confirmed_wrong":0,"tentative":2,"tentative_correct":1,"tentative_wrong":1,"true_abstentions":1,"missing":0})
+        self.assertEqual(d[1]["answer_status"],"partially_answered")
+        self.assertFalse(d[1]["correct"]);self.assertTrue(d[1]["candidate_correct"])
 if __name__=="__main__":unittest.main()
