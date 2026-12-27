@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AVIS L1/L2 视觉级理解：按需抽帧 + VLM（MiMo v2.5 多模态）
+AVIS L1/L2 视觉级理解：按需抽帧 + 配置的 VLM（DeepSeek Flash / MiMo）
 
 L1 视觉摘要：信息层（L0）盲区补充 —— 颜色/姿态/衣着/型号/文字
   从 AVIS 目录选 3-5 个代表时间点（轨迹活跃 + 场景边界）→ 抽帧 → 多图合并 VLM → 画面摘要
@@ -11,9 +11,7 @@ L2 时间窗证据：对指定片段密集抽帧 → 时间线证据链（"第X�
   visual_level.py l2 <video> <avis_dir> [--window 10-30] [--step 2] [--json]
   visual_level.py l2 <video> <avis_dir> --window auto   # 自动选轨迹最活跃 30s
 
-⚠️ 数据流：L1/L2 级别会将视频帧（JPEG 编码）发送至 MiMo API 进行视觉理解。
-   帧数据仅用于单次 VLM 推理，不会被存储或用于训练。
-成本: MiMo v2.5 ≈ 253 tok/帧(图) → L1 单次 ≈ 0.001 元
+⚠️ 数据流：L1/L2 级别会将视频帧（JPEG 编码）发送至配置的模型服务进行视觉理解；服务方数据保留规则请自行核对。
 """
 import argparse, base64, json, os, subprocess, sys, urllib.request
 import ssl
@@ -23,47 +21,14 @@ if os.path.exists("/etc/ssl/cert.pem"):
     ssl._create_default_https_context = lambda: ssl.create_default_context(cafile="/etc/ssl/cert.pem")
 
 # VLM 配置：环境变量 → DSH credentials 文件 → 默认值
+try:
+    from .provider import load_config
+except ImportError:  # direct CLI execution
+    from provider import load_config
+
 def _load_vlm_config():
-    """配对规则：一把 key 绝不能被送到不是为它选定的主机上。
-      - LLM_API_KEY（显式覆盖）：key 是用户选的，他设的 URL/model 也照用
-      - DEEPSEEK_API_KEY（且未设 LLM_API_URL）：配对 DeepSeek 端点与模型
-      - 未设任何 key → 读 DSH credentials 文件（xiaomi/deepseek 各自配对）"""
-    url = os.environ.get("LLM_API_URL", "")
-    model = os.environ.get("VLM_MODEL", "")
-    # 显式覆盖：用户同时指定了 key 与（可选的）url/model —— 一律照用
-    if os.environ.get("LLM_API_KEY"):
-        return (os.environ["LLM_API_KEY"],
-                url or "https://api.xiaomimimo.com/v1/chat/completions",
-                model or "mimo-v2.5")
-    # DeepSeek key：未显式指定 LLM_API_URL 时，绝不发往默认的小米端点
-    if os.environ.get("DEEPSEEK_API_KEY") and not os.environ.get("LLM_API_URL"):
-        return (os.environ["DEEPSEEK_API_KEY"],
-                "https://api.deepseek.com/v1/chat/completions",
-                "deepseek-chat")
-    if os.environ.get("DEEPSEEK_API_KEY"):
-        # 显式 LLM_API_URL 存在：尊重用户设置（他们选了 DeepSeek key + 自定义端点）
-        return (os.environ["DEEPSEEK_API_KEY"],
-                url or "https://api.deepseek.com/v1/chat/completions",
-                model or "deepseek-chat")
-    # Fallback: DSH credentials file
-    cred = os.path.expanduser("~/.dsh/.credentials.yaml")
-    if os.path.exists(cred):
-        try:
-            keys = {}
-            with open(cred, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("XIAOMI_API_KEY:"):
-                        keys["xiaomi"] = line.split(":", 1)[1].strip()
-                    elif line.startswith("DEEPSEEK_API_KEY:"):
-                        keys["deepseek"] = line.split(":", 1)[1].strip()
-            if "xiaomi" in keys:
-                return keys["xiaomi"], "https://api.xiaomimimo.com/v1/chat/completions", "mimo-v2.5"
-            if "deepseek" in keys:
-                return keys["deepseek"], "https://api.deepseek.com/v1/chat/completions", "deepseek-chat"
-        except Exception:
-            pass
-    return "", url, model
+    return load_config("VLM_MODEL")
+
 
 API_KEY, API_URL, MODEL = _load_vlm_config()
 
@@ -82,15 +47,23 @@ def extract_frame(video, t, out):
 def vlm_frames(frame_paths, question):
     """多图合并一次 VLM 调用（⚠️ 帧将上传至 VLM 服务器进行视觉分析）。"""
     if not API_KEY:
-        raise SystemExit("错误: 未设置 LLM_API_KEY 环境变量。请运行:\n  export LLM_API_KEY='your-key-here'")
+        raise RuntimeError("未配置 VLM API key")
+    from urllib.parse import urlsplit
+    deepseek = urlsplit(API_URL).hostname == "api.deepseek.com" and MODEL in ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp")
     content = []
     for p in frame_paths:
         b64 = base64.b64encode(open(p, "rb").read()).decode()
+        import re
+        timestamp = re.search(r"_([0-9.]+)s\.jpg$", str(p))
+        if timestamp:
+            content.append({"type": "text", "text": f"Timestamp {timestamp.group(1)}s"})
         content.append({"type": "image_url",
                         "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     content.append({"type": "text", "text": question})
     body = {"model": MODEL, "messages": [{"role": "user", "content": content}],
             "max_tokens": 2048, "temperature": 0.3}
+    if deepseek:
+        body["thinking"] = {"type": "disabled"}
     req = urllib.request.Request(API_URL, data=json.dumps(body).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     with urllib.request.urlopen(req, timeout=120) as resp:

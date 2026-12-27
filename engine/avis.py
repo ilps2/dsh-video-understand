@@ -288,10 +288,6 @@ def search_avis(avis_dir: Path, query: str, top_k: int = 5):
     
     print(f"🔍 CLIP search: \"{query}\"")
     
-    # Unset proxy, use local cache
-    for var in ['http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']:
-        os.environ.pop(var, None)
-    
     model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32", local_files_only=True)
     processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32", local_files_only=True)
     model.eval()

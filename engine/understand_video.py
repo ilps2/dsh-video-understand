@@ -61,50 +61,11 @@ _REPO_ROOT = os.path.dirname(_ENGINE_DIR)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 # LLM 配置：环境变量 → DSH credentials 文件 → 默认值
-def _load_llm_config():
-    """Load LLM API key: env var → DSH credentials file → empty.
+from engine.provider import load_config
 
-    配对规则：一把 key 绝不能被送到不是为它选定的主机上。
-      - LLM_API_KEY（显式覆盖）：key 是用户选的，他设的 URL/model 也照用
-      - DEEPSEEK_API_KEY（且未设 LLM_API_URL）：配对 DeepSeek 端点与模型
-      - 未设任何 key → 读 DSH credentials 文件（xiaomi/deepseek 各自配对）
-    """
-    url = os.environ.get("LLM_API_URL", "")
-    model = os.environ.get("LLM_MODEL", "")
-    # 显式覆盖：用户同时指定了 key 与（可选的）url/model —— 一律照用
-    if os.environ.get("LLM_API_KEY"):
-        return (os.environ["LLM_API_KEY"],
-                url or "https://api.xiaomimimo.com/v1/chat/completions",
-                model or "mimo-v2.5")
-    # DeepSeek key：未显式指定 LLM_API_URL 时，绝不发往默认的小米端点
-    if os.environ.get("DEEPSEEK_API_KEY") and not os.environ.get("LLM_API_URL"):
-        return (os.environ["DEEPSEEK_API_KEY"],
-                "https://api.deepseek.com/v1/chat/completions",
-                "deepseek-chat")
-    if os.environ.get("DEEPSEEK_API_KEY"):
-        # 显式 LLM_API_URL 存在：尊重用户设置（他们选了 DeepSeek key + 自定义端点）
-        return (os.environ["DEEPSEEK_API_KEY"],
-                url or "https://api.deepseek.com/v1/chat/completions",
-                model or "deepseek-chat")
-    # Fallback: DSH credentials file (~/.dsh/.credentials.yaml)
-    cred = os.path.expanduser("~/.dsh/.credentials.yaml")
-    if os.path.exists(cred):
-        try:
-            keys = {}
-            with open(cred, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("XIAOMI_API_KEY:"):
-                        keys["xiaomi"] = line.split(":", 1)[1].strip()
-                    elif line.startswith("DEEPSEEK_API_KEY:"):
-                        keys["deepseek"] = line.split(":", 1)[1].strip()
-            if "xiaomi" in keys:
-                return keys["xiaomi"], "https://api.xiaomimimo.com/v1/chat/completions", "mimo-v2.5"
-            if "deepseek" in keys:
-                return keys["deepseek"], "https://api.deepseek.com/v1/chat/completions", "deepseek-chat"
-        except Exception:
-            pass
-    return "", url, model
+def _load_llm_config():
+    return load_config("LLM_MODEL")
+
 
 KEY, URL, MODEL = _load_llm_config()
 DEFAULT_QUESTIONS = [
@@ -456,7 +417,7 @@ def main():
     ap.add_argument("--window", help="L2 时间窗，如 10-30")
     ap.add_argument("--budget-cny", type=float, default=None,
                     help="单次问题预算上限（元）。视觉成本估算超预算时拦截 L2 升级（降级 L0/L1）")
-    ap.add_argument("--privacy-mode", default="remote_answer",
+    ap.add_argument("--privacy-mode", default=None,
                     choices=["local_extract", "remote_answer", "remote_visual", "fully_local"],
                     help="隐私模式")
     ap.add_argument("--asr-backend", default="whisper",
@@ -467,10 +428,21 @@ def main():
     ap.add_argument("--vlm", default="none",
                     choices=["none", "florence2", "qwen2vl", "remote"],
                     help="VLM 后端")
+    ap.add_argument("--evidence-agent", action="store_true",
+                    help="实验性 DeepSeek Flash 证据 Agent（主动本地取证、按需看图）")
+    ap.add_argument("--legacy-baseline", action="store_true",
+                    help="仅用于对照旧版动态问答（需要显式 remote_visual）")
     args = ap.parse_args()
+    if args.legacy_baseline and (args.evidence_agent or args.privacy_mode != "remote_visual"):
+        ap.error("--legacy-baseline requires explicit --privacy-mode remote_visual and cannot combine with --evidence-agent")
+    args.privacy_mode = args.privacy_mode or ("remote_visual" if args.level != "l0" else "remote_answer")
+    if args.evidence_agent and args.budget_cny is not None:
+        import math
+        if not math.isfinite(args.budget_cny) or args.budget_cny < 0:
+            ap.error("--budget-cny must be finite and nonnegative")
 
     # 检查是否使用新 Pipeline
-    use_new_pipeline = args.level != "l0" or args.privacy_mode != "remote_answer" or args.asr_backend != "whisper"
+    use_new_pipeline = not args.legacy_baseline
 
     if use_new_pipeline:
         # 使用新 Pipeline
@@ -489,12 +461,19 @@ def main():
             "build_layer": args.layer,
             "ask_layer": args.ask_layer,
             "budget_cny": args.budget_cny,
+            "evidence_agent": args.evidence_agent,
         }
 
         ctx = create_context_from_request(request)
         ctx.work_dir = args.workdir
+        ctx.video_metadata["asr_backend"] = args.asr_backend
 
-        result = run_pipeline(ctx)
+        if args.json:
+            from contextlib import redirect_stdout
+            with redirect_stdout(sys.stderr):
+                result = run_pipeline(ctx)
+        else:
+            result = run_pipeline(ctx)
 
         # Schema 验证
         errors = validate_result(result)
@@ -513,7 +492,7 @@ def main():
     q_block = "\n\n".join(f"问题{i + 1}: {q}" for i, q in enumerate(qs))
 
     # 1. 获取视频
-    if args.no_download:
+    if args.no_download or os.path.isfile(args.target):
         video_path = args.target
         title = os.path.splitext(os.path.basename(video_path))[0]
     else:

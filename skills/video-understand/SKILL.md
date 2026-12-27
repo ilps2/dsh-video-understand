@@ -32,13 +32,16 @@ description: 低成本视频理解。用户要求理解/总结/分析视频（B�
 - `questions`：自定义问题（默认 3 问；定点问题请明确写"XX穿的什么/拿的什么/什么时候"）
 - `noDownload`：本地文件置 true
 - `level`：l0(纯ASR) / l1(信息层+轨迹) / l2(视觉)；默认按问题意图自动路由
-- `budgetCny`：单次问题预算上限（元）。视觉成本估算超预算时自动降级（拦截 L2 用 L0/L1 回答）
+- `budgetCny`：预算（元），Agent 模式对全部 API 调用进行峰时估算拦截；普通模式仅限制视觉升级。
+- `evidenceAgent`：可选 true，使用官方 DeepSeek Flash 主动取证（实验功能）。
+- `privacyMode`：远程文本 remote_answer、远程选帧 remote_visual、本地抽取 local_extract/fully_local。L0 默认远程文本；L1/L2 默认允许选帧，显式隐私设置优先。
 - `window`：L2 指定时间窗（如 "10-30"），定点问题时可不传（自动定位）
 
 ## 输出
 
 返回 JSON，重点看：
-- `answers[]`：直接呈现给用户
+- `answers[]`：保留 answer_status 与 evidence 时间戳；不足时明确告知，不凭空补答案。
+- Agent 输出 `usage` 为全部请求的实际 token 统计，CNY 为峰/谷价格估算，不等于账单。
 - `routing`：路由决策可观测——`question_intent`（问题意图）、`initial_layer`/`effective_layer`（初始/实际层级）、`escalation_reason`（升级理由）、`video_profile`（类型/ASR覆盖/轨迹数）、`budget_blocked`（预算拦截）、`frames_sent`（抽帧数）
 - `avis.visual_notes`：VLM 视觉描述（L2 时）
 - `layer_cached`/`suggest_layer`：完整语义层状态
@@ -64,7 +67,7 @@ description: 低成本视频理解。用户要求理解/总结/分析视频（B�
 
 ## 语义层复用（建层一次，追问秒答）
 
-- `--layer`（或 Node 后续支持）：建完整语义层（base 全量转写 + CLIP 视觉索引，约 2-4min）到缓存
+- `buildLayer: true`（用户同意后；CLI `--layer`）：建完整语义层（base 全量转写 + CLIP 视觉索引，约 2-4min）到缓存
 - 建层后任何问题命中层直接回答（`answered_from_layer=True`），文本问题 0 帧、视觉问题定位窗口抽帧
 - 未建层时 `suggest_layer=True` 提示可建
 

@@ -61,7 +61,7 @@ class TestLLMConfigPairing:
         """只有 DEEPSEEK_API_KEY → 必须配对 DeepSeek 端点，绝不发往小米默认端点"""
         key, url, model = self._load({"DEEPSEEK_API_KEY": "sk-ds-test"})
         assert "api.deepseek.com" in url
-        assert model == "deepseek-chat"
+        assert model == "deepseek-flash"
 
     def test_llm_key_uses_default_mimo(self):
         """只有 LLM_API_KEY（显式覆盖）→ 走默认小米端点"""

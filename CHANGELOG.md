@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 (unreleased)
+- feat(agent): opt-in DeepSeek Flash 1214 evidence tool loop, timestamped citations, parallel subtitle/track search, CLIP candidates, bounded local retranscription and low/high frame inspection.
+- feat(accounting): aggregate token usage and cache hits, peak/off-peak estimates, conservative API budget guard.
+- fix(privacy): explicit data-flow policies; no cloud model in local-only modes; no image upload in remote_answer.
+- fix(engine): share provider config, handle silent clips/BV downloads, reuse validated cached semantic layer before extraction.
+- test: offline mocked API protocol, real JPEG extraction, malformed/unavailable evidence, privacy, budget, cache reuse and CLI tests. Live model quality and cost pending benchmark.
+
 ## 0.5.4 (2026-12-27)
 - fix(scenes): **encode 阶段必崩的 ImportError**——`engine/avis.py` 的两处
   `from scene_classifier import SceneClassifier` 在 scene_classifier 重构成函数式 API

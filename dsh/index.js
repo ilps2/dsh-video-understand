@@ -9,7 +9,7 @@
 //   target(B站URL/BV/本地路径) → 下载 → AVIS 信息层(MV/ASR/场景/YOLO轨迹)
 //   → 融合 prompt → MiMo 摘要+问答 → JSON
 //
-// 数据流：L0 完全本地；L1/L2 使用 MiMo API 进行视觉分析（帧上传至 MiMo 服务器）。
+// 数据流：AVIS 本地抽取；remote_answer 发送信息层和问题；remote_visual 额外上传选定帧至配置的模型服务。
 
 import { spawn } from 'node:child_process'
 import os from 'node:os'
@@ -130,8 +130,9 @@ export function apply(ctx, config = {}) {
       '低成本理解一个视频：输入 B站链接 / BV 号 / 本地视频路径，返回摘要+问答（用 AVIS 信息层代替逐帧像素，LLM 调用仅需几千 token）。可选 level 参数升级视觉级（l1/l2）。返回中 suggest_layer=true 表示该视频尚未建完整语义层（base全量+CLIP，一次性2-4min，之后任何问题秒答）——若用户表示还会追问该视频其他问题，主动询问是否建层。' +
       '用户提到"理解这个视频/视频讲了什么/总结视频"或给出视频链接时使用。' +
       '可选 questions 数组自定义要问的问题（默认 3 问：核心内容/亮点/适合人群）。' +
-      '可选 budgetCny 设定单次预算上限（元），超预算自动降级省成本。' +
-      '数据流：L0 完全本地；L1/L2 使用 MiMo API 进行视觉分析（帧上传至 MiMo 服务器）。',
+      '可选 evidenceAgent=true 启用实验性 DeepSeek Flash 主动取证，按问题查本地索引、按需抽帧；privacyMode 明确控制数据流。' +
+      '可选 budgetCny 设定预算（证据 Agent 使用峰时保守估算限制全部 API 调用）。' +
+      '数据流：AVIS 本地抽取；remote_answer 发送信息层和问题；remote_visual 额外上传选定帧至配置的模型服务。',
     parameters: {
       type: 'object',
       properties: {
@@ -157,6 +158,19 @@ export function apply(ctx, config = {}) {
           type: 'string',
           description: 'L2 时间窗，如 10-30 或秒数（auto=轨迹最活跃30s）',
         },
+        buildLayer: {
+          type: 'boolean',
+          description: '经用户同意后构建并缓存完整 base+CLIP 语义层供后续提问复用',
+        },
+        evidenceAgent: {
+          type: 'boolean',
+          description: '实验性 DeepSeek Flash 证据 Agent；默认 false，须已配置 DeepSeek API key',
+        },
+        privacyMode: {
+          type: 'string',
+          enum: ['local_extract', 'fully_local', 'remote_answer', 'remote_visual'],
+          description: 'remote_answer 只上传文本；remote_visual 可上传帧；local_extract/fully_local 不发送至 LLM。未指定时 L0=remote_answer，L1/L2=remote_visual',
+        },
         budgetCny: {
           type: 'number',
           description: '单次问题预算上限（元）。视觉成本估算超预算时自动降级（拦截 L2，用 L0/L1 回答）',
@@ -179,7 +193,9 @@ export function apply(ctx, config = {}) {
         for (const a of value.answers || []) {
           lines.push(`\n❓ ${a.question}\n${a.answer}`)
         }
-        lines.push(`\n— token 压缩 ${value.token_compression_pct}% | 成本 ≈ ${value.cost_cny} 元 | 耗时 ${value.elapsed_s}s`)
+        lines.push(`\n— token 压缩 ${value.token_compression_pct}% | 成本估算${value.cost_estimate_complete === false ? '（部分请求缺少 usage）' : ''} ≈ ${value.cost_cny} 元 | 耗时 ${value.elapsed_s}s`)
+        for (const warning of value.warnings || []) lines.push(`⚠️ ${warning.message}`)
+        for (const error of value.errors || []) lines.push(`❌ ${error.message}`)
         if (value.suggest_layer) {
           lines.push(`\n💡 该视频可建完整语义层（一次性 2-4min，之后追问秒答）——如用户还会问其他问题，可主动询问是否建层`)
         }
@@ -200,6 +216,9 @@ export function apply(ctx, config = {}) {
       }
       const cliArgs = [args.target, '--json']
       if (args.noDownload) cliArgs.push('--no-download')
+      if (args.evidenceAgent === true) cliArgs.push('--evidence-agent')
+      if (args.buildLayer === true) cliArgs.push('--layer')
+      if (args.privacyMode) cliArgs.push('--privacy-mode', args.privacyMode)
       if (typeof args.budgetCny === 'number') cliArgs.push('--budget-cny', String(args.budgetCny))
       if (args.level && args.level !== 'l0') {
         cliArgs.push('--level', args.level)

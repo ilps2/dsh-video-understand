@@ -141,7 +141,7 @@ if (py) {
 
 // 5. API key
 function findApiKey() {
-  if (process.env.LLM_API_KEY || process.env.XIAOMI_API_KEY) return '环境变量'
+  if (process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY) return '环境变量'
   const cred = path.join(os.homedir(), '.dsh', '.credentials.yaml')
   if (existsSync(cred)) {
     const text = readFileSync(cred, 'utf8')
@@ -151,7 +151,7 @@ function findApiKey() {
 }
 const keySrc = findApiKey()
 report('api-key', CORE, !!keySrc, keySrc ? `LLM API key 已配置（${keySrc}）` : '未找到 LLM API key',
-  'export LLM_API_KEY=sk-xxxxx  或写入 ~/.dsh/.credentials.yaml 的 XIAOMI_API_KEY')
+  'export DEEPSEEK_API_KEY=sk-xxxxx 或 LLM_API_KEY=sk-xxxxx；也可配置 DSH credentials')
 
 // 6. 模型缓存（首次运行会下载，提示预热）
 const hfCache = process.env.HF_HOME || path.join(os.homedir(), '.cache', 'huggingface')
