@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import tempfile
 import urllib.request
+import urllib.error
 
 from .provider import load_config, is_deepseek, FLASH, FLASH_ALIASES
 from .router import classify_question
@@ -476,6 +477,17 @@ class EvidenceAgent:
                 result = self.call(messages).get("content", "")
         except BudgetStop as e:
             self.ctx.add_warning("AGENT_BUDGET_OR_CANCELLED", str(e), stage="evidence_agent")
+        except urllib.error.HTTPError as e:
+            # Expose the status, never the request headers or arbitrary provider response body.
+            # Keep unknown usage conservative; an HTTP error does not establish a billed amount.
+            status = int(e.code)
+            hints = {400: "invalid request format", 401: "authentication failed",
+                     402: "insufficient balance", 403: "access forbidden",
+                     404: "endpoint or model not found", 422: "invalid parameters",
+                     429: "rate limit reached"}
+            self.ctx.add_warning("AGENT_REQUEST_FAILED",
+                                 f"DeepSeek HTTP {status}: {hints.get(status, 'request failed')}",
+                                 stage="evidence_agent", retryable=status in (408, 429, 500, 502, 503, 504))
         except Exception as e:
             self.ctx.add_warning("AGENT_REQUEST_FAILED", f"Evidence Agent failed: {type(e).__name__}", stage="evidence_agent")
         finally:

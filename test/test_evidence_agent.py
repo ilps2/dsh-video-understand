@@ -203,3 +203,16 @@ def test_high_first_is_downgraded_and_window_respected(tmp_path):
     assert details == ["low"]
     agent.inspect([1.5], "high")
     assert details == ["low", "high"]
+
+def test_http_status_is_reported_without_provider_body_or_key(tmp_path):
+    import urllib.error
+    ctx = context(tmp_path, budget_cny=0.15)
+    def unauthorized(*_):
+        raise urllib.error.HTTPError("https://api.deepseek.com/v1/chat/completions", 401,
+                                     "private API credential", {}, None)
+    agent = EvidenceAgent(ctx, config=CONFIG, transport=unauthorized)
+    agent.run()
+    assert ctx.warnings[-1]["message"] == "DeepSeek HTTP 401: authentication failed"
+    assert agent.meter.unknown == 1
+    assert "private API credential" not in str(ctx.warnings)
+    assert ctx.avis["answers"][0]["answer_status"] == "insufficient_evidence"
