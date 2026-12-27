@@ -1,0 +1,48 @@
+name: AVIS 0.6.0 recovery validation (one-time)
+on:
+  push:
+    branches: [benchmark/dvb50-release-recovery]
+    paths: ['.github/dvb50-recovery-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 83a572965a222f935e3294bbe7d956f32e584066
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare and test minimal runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r product/engine/requirements-lite.txt
+          python -m venv "$RUNNER_TEMP/product-lite"
+          "$RUNNER_TEMP/product-lite/bin/python" -m pip install -r product/engine/requirements-lite.txt pytest
+          (cd product && "$RUNNER_TEMP/product-lite/bin/python" -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py)
+          "$RUNNER_TEMP/product-lite/bin/python" -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+      - name: Generate fresh private dataset
+        run: |
+          python experiments/lite_compare/generate.py --out "$RUNNER_TEMP/dvb-recovery" --workers 3
+          python experiments/lite_compare/recovery_compare.py --dataset "$RUNNER_TEMP/dvb-recovery" --out "$RUNNER_TEMP/dvb-recovery-results" --new-root product --new-python "$RUNNER_TEMP/product-lite/bin/python"
+      - name: Run authorized remaining-budget model verification
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/lite_compare/recovery_compare.py --dataset "$RUNNER_TEMP/dvb-recovery" --out "$RUNNER_TEMP/dvb-recovery-results" --new-root product --new-python "$RUNNER_TEMP/product-lite/bin/python" --run --budget-cny .76
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-release-recovery-results
+          path: ${{ runner.temp }}/dvb-recovery-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
