@@ -1,0 +1,220 @@
+{
+  "source": "BV1oc2jzzEcR",
+  "duration": 651.319728,
+  "clips": {
+    "intro": {
+      "start": 0,
+      "end": 18
+    },
+    "museum": {
+      "start": 110,
+      "end": 155
+    },
+    "city": {
+      "start": 178,
+      "end": 220
+    },
+    "bakery": {
+      "start": 370,
+      "end": 383
+    },
+    "puppet": {
+      "start": 580,
+      "end": 591
+    },
+    "map": {
+      "start": 510,
+      "end": 540
+    },
+    "end": {
+      "start": 630,
+      "end": 651.319728
+    },
+    "full": {
+      "start": 0,
+      "end": 651.319728
+    }
+  },
+  "questions": [
+    {
+      "id": "Q01",
+      "family": "flash",
+      "clip": "museum",
+      "question": "片段中约15秒时，右侧较大的圆形罗盘外圈是什么颜色？"
+    },
+    {
+      "id": "Q02",
+      "family": "flash",
+      "clip": "museum",
+      "question": "牛肉特写中，画面右上伸进来的细长餐具是什么？"
+    },
+    {
+      "id": "Q03",
+      "family": "flash",
+      "clip": "city",
+      "question": "古城室内神龛镜头中，居中塑像穿的衣服主要是什么颜色？"
+    },
+    {
+      "id": "Q04",
+      "family": "flash",
+      "clip": "bakery",
+      "question": "被掰开的小面包，露出的馅料主要是什么颜色？"
+    },
+    {
+      "id": "Q05",
+      "family": "flash",
+      "clip": "puppet",
+      "question": "蓝衣木偶之后出现的另一只木偶使用了什么交通工具？"
+    },
+    {
+      "id": "Q06",
+      "family": "count_track",
+      "clip": "museum",
+      "question": "片段中约15秒时，展台上完整可见的圆形罗盘有几个（不计画面边缘被截断的物件）？"
+    },
+    {
+      "id": "Q07",
+      "family": "count_track",
+      "clip": "bakery",
+      "question": "片段中约4秒时，托盘里可见多少个圆面包（包括正在挤酱的一个）？"
+    },
+    {
+      "id": "Q08",
+      "family": "count_track",
+      "clip": "puppet",
+      "question": "骑自行车的木偶在相邻两个画面中从屏幕左侧向右侧移动，还是从右侧向左侧移动？"
+    },
+    {
+      "id": "Q09",
+      "family": "count_track",
+      "clip": "map",
+      "question": "约25秒时，菜品后方清楚可见的酱油/醋标签瓶子有几只？"
+    },
+    {
+      "id": "Q10",
+      "family": "count_track",
+      "clip": "intro",
+      "question": "片段中的报价表有几行出发日期与成人价格的对应数据（不计标题行）？"
+    },
+    {
+      "id": "Q11",
+      "family": "sequence",
+      "clip": "museum",
+      "question": "先出现的是博物馆罗盘还是牛肉特写？"
+    },
+    {
+      "id": "Q12",
+      "family": "sequence",
+      "clip": "city",
+      "question": "城市航拍中先出现的是黄昏街道，还是白天带古塔与绿树的画面？"
+    },
+    {
+      "id": "Q13",
+      "family": "sequence",
+      "clip": "bakery",
+      "question": "先出现的是用挤瓶给面包挤酱，还是掰开面包展示内馅？"
+    },
+    {
+      "id": "Q14",
+      "family": "sequence",
+      "clip": "bakery",
+      "question": "掰开面包展示内馅之后，下一个餐食镜头展示什么？"
+    },
+    {
+      "id": "Q15",
+      "family": "sequence",
+      "clip": "puppet",
+      "question": "先出现的是蓝衣木偶，还是骑自行车的木偶？"
+    },
+    {
+      "id": "Q16",
+      "family": "sequence",
+      "clip": "puppet",
+      "question": "骑车木偶表演结束后，画面切换到哪里？"
+    },
+    {
+      "id": "Q17",
+      "family": "ocr",
+      "clip": "intro",
+      "question": "报价表中2月6/7/8/9日的成人价格是多少元？"
+    },
+    {
+      "id": "Q18",
+      "family": "ocr",
+      "clip": "intro",
+      "question": "海报红字显示5天4晚多少人？"
+    },
+    {
+      "id": "Q19",
+      "family": "ocr",
+      "clip": "museum",
+      "question": "罗盘展品镜头左下角的景点名称是什么（按画面文字）？"
+    },
+    {
+      "id": "Q20",
+      "family": "ocr",
+      "clip": "map",
+      "question": "米色地图右上角标题写的是泉州各县市多少处遗产点？"
+    },
+    {
+      "id": "Q21",
+      "family": "ocr",
+      "clip": "end",
+      "question": "片尾行程页面下方的小程序查询编号是多少？"
+    },
+    {
+      "id": "Q22",
+      "family": "ocr",
+      "clip": "end",
+      "question": "片尾行程页明确承诺的是几份早餐、几份午餐、几份晚餐？"
+    },
+    {
+      "id": "Q23",
+      "family": "subtitle_visual",
+      "clip": "city",
+      "question": "当屏幕字幕显示‘一个是小吃多’时，画面主体是食物特写还是城市街道航拍？"
+    },
+    {
+      "id": "Q24",
+      "family": "subtitle_visual",
+      "clip": "map",
+      "question": "字幕提到选择了6个，但地图标题标的是多少处遗产点？"
+    },
+    {
+      "id": "Q25",
+      "family": "subtitle_visual",
+      "clip": "end",
+      "question": "当字幕提到过年价格4390时，旁边行程表写的是哪一个月份的出发团期？"
+    },
+    {
+      "id": "Q26",
+      "family": "long_retrieval",
+      "clip": "full",
+      "question": "视频中海边有橙红色屋顶的寺庙航拍，画面左下标注的景点名称是什么？"
+    },
+    {
+      "id": "Q27",
+      "family": "long_retrieval",
+      "clip": "full",
+      "question": "视频中密集居民楼与海湾的航拍镜头，画面左下标注的渔港名称是什么？"
+    },
+    {
+      "id": "Q28",
+      "family": "long_retrieval",
+      "clip": "full",
+      "question": "橙色太阳接近海平面、海水有金色反光的画面，左下景点名称是什么？"
+    },
+    {
+      "id": "Q29",
+      "family": "long_retrieval",
+      "clip": "full",
+      "question": "后半段长桥和裸露滩涂石桩的镜头，左下标注的桥叫什么？"
+    },
+    {
+      "id": "Q30",
+      "family": "long_retrieval",
+      "clip": "full",
+      "question": "靠近片尾灯光明亮、大厅里摆满圆桌的餐厅，左下角名称是什么？"
+    }
+  ]
+}

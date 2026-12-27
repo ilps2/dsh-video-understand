@@ -1,0 +1,1 @@
+Authorized 2026-12-28 03:28 CST: one real-video A/B (public visual stream only), conservative peak cap 0.80 CNY; source verification before model requests; no video or answer-key artifact, no publish.
