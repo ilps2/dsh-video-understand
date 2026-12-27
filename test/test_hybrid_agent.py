@@ -174,3 +174,10 @@ def test_entrypoint_real_clip_mock_api(tmp_path,monkeypatch):
     assert result["routing"]["hybrid"] and result["routing"]["frames_sent"]<=8
     assert result["avis"]["metadata"]["hybrid_asr_skipped"]
     assert result["avis"]["metadata"]["hybrid_local"]["track_scan_enabled"] is False
+
+
+def test_ignore_narration_bypasses_asr():
+    from engine.hybrid_agent import vision_only
+    assert vision_only("What color is the large disk actually shown on screen, ignoring the narration?")
+    assert not vision_only("What color does the narrator say regardless of the screen?")
+    assert not vision_only("What color is on the screen, and what does the speaker say?")

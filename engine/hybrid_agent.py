@@ -48,7 +48,11 @@ def visual_required(q):
 def vision_only(q):
     """Conservative optimization: never skip ASR for ambiguous/audio questions."""
     ql=q.casefold()
-    if any(w in ql for w in AUDIO_WORDS):
+    # Explicit instructions to ignore speech are exclusively visual if the question
+    # also requests a visible screen/frame detail.
+    ignores_audio=any(w in ql for w in ("ignoring the narration","ignore the narration","ignore audio","without audio","忽略旁白","忽略音频","只看画面"))
+    explicit_visual=any(w in ql for w in ("screen","visual","frame","shown","display","画面","屏幕","镜头"))
+    if any(w in ql for w in AUDIO_WORDS) and not (ignores_audio and explicit_visual):
         return False
     return visual_required(q) or any(w in ql for w in ("screen","on screen","visible","shown","display","frame","on-screen","画面","屏幕","镜头","可见"))
 
