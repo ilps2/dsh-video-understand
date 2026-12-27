@@ -14,7 +14,7 @@ import urllib.error
 from .hybrid_agent import HybridAgent, AUDIO_WORDS, audio_only, fine, insufficient, track_needed, valid_region, vision_only
 from .evidence_agent import BudgetStop, dumps, parse_json
 from .event_index import plan_event_frames, line_candidates
-from .atlas_evidence import kind, match, validate_boundary, review_plan, literal, absence_value, temporal_value_near, row_for, choose_review, PARTIAL_REASONS
+from .atlas_evidence import kind, match, validate_boundary, review_plan, literal, absence_value, temporal_value_near, row_for, choose_review, PARTIAL_REASONS, temporal_observations
 
 MAX_ATLAS_DURATION=180
 MAX_REVIEW=6
@@ -77,11 +77,16 @@ class AtlasAgent(HybridAgent):
     def _atlas_refs(self,meta):
         items=[]
         self._atlas_representatives={}
-        for t in meta["base_times"]:
-            items.append(self.item("visual_l1",t,t,"Atlas original sampled scene image"))
-        for row in meta["shown_regions"]:
+        self._temporal_pixels={}
+        base_pixels=meta.get("temporal_base_pixels",[])
+        crop_pixels=meta.get("temporal_crop_pixels",[])
+        for j,t in enumerate(meta["base_times"]):
+            e=self.item("visual_l1",t,t,"Atlas original sampled scene image");items.append(e)
+            if j<len(base_pixels):self._temporal_pixels[e["id"]]=base_pixels[j]
+        for j,row in enumerate(meta["shown_regions"]):
             t=row["t"];r=row["roi"]
             rep=self.item("visual_l1",t,t,"Atlas original crop at normalized region "+dumps(r));items.append(rep)
+            if j<len(crop_pixels):self._temporal_pixels[rep["id"]]=crop_pixels[j]
             # Only rendered endpoints of visually similar sampled states. Each
             # is explicitly approximate evidence, not a frame from a continuous interval.
             for a,b in row.get("runs_shown",[]):
@@ -91,6 +96,23 @@ class AtlasAgent(HybridAgent):
                             f"Atlas approximate matching sampled state at {observed:.2f}s; representative crop {t:.2f}s region {dumps(r)}, not continuous presence")
                         items.append(approx);self._atlas_representatives[approx["id"]]=rep["id"]
         return items
+
+    def make_frames(self,*args,**kwargs):
+        content,rows=super().make_frames(*args,**kwargs)
+        if getattr(self,"_capture_temporal_pixels",False):
+            import io
+            import numpy as np
+            from PIL import Image
+            # Reuse bytes of the exact full frame already sent; no extra
+            # decode/seeks, no feature model, and never use pixels outside crop.
+            blobs=[x["image_url"]["url"] for x in content if x.get("type")=="image_url"]
+            for (e,_),url in zip(rows,blobs):
+                if "Full sampled image" not in e["reason"]:continue
+                try:
+                    im=Image.open(io.BytesIO(base64.b64decode(url.split(",",1)[1]))).convert("RGB")
+                    self._temporal_pixels[e["id"]]=((0.,0.,1.,1.),np.asarray(im.resize((128,72),Image.Resampling.BOX)))
+                except (ValueError,OSError):pass
+        return content,rows
 
     def _query(self,ids,images,allowed,prefix,prior=None):
         diagnostics={}
@@ -112,7 +134,7 @@ class AtlasAgent(HybridAgent):
                 "For text region use normalized full-frame coordinates; for a visible counting line give axis x/y and position 0..1. Questions: "+dumps(qs))
         temporal={q["id"]:kind(q["question"]) for q in qs if kind(q["question"]) in ("onset","offset","duration","order")}
         if temporal:
-            prompt+="\nTemporal questions only: "+dumps(temporal)+". For onset/offset, boundary_s=[before,after] must cite two actual shown samples immediately bracketing the transition (absence then presence for onset, presence then absence for offset). If clip begins with the event visible in the full frame use [null,0] for onset within this clip. Never infer absence from a cropped region. Approximate repeated-state times are locators, not literal frames. If only an occurrence is visible, preserve candidate answer and request adjacent frames at the suspected boundary. For order/duration cite actual relevant events at distinct times; optionally include events=[{t:sample_time,observation:short visible fact},...] to distinguish their roles. Do not use unrelated times merely to meet a quota. If only part of the evidence is visible and you can still answer from a real sample, give your best visually supported answer, not a guess. If genuinely uncertain or no visible support, mark insufficient_evidence. Never conclude a target is absent throughout the video from sparse samples."
+            prompt+="\nTemporal questions only: "+dumps(temporal)+". For onset/offset, boundary_s=[before,after] must cite two actual shown samples immediately bracketing the transition (absence then presence for onset, presence then absence for offset). If clip begins with the event visible in the full frame use [null,0] for onset within this clip. Never infer absence from a cropped region. Approximate repeated-state times are locators, not literal frames. If only an occurrence is visible, preserve candidate answer and request adjacent frames at the suspected boundary. For order, cite two or more ACTUAL distinct relevant visual states in evidence_s, earlier and later; one timestamp alone is not a sequence. For duration, cite the actual start/end observations. Use events=[{t:sample_time,observation:short visible fact},...] when useful; do not cite unrelated or repeated states merely to meet a quota. If only part of the evidence is visible and you can still answer from a real sample, give your best visually supported answer, not a guess. If genuinely uncertain or no visible support, mark insufficient_evidence. Never conclude a target is absent throughout the video from sparse samples."
         # Only counting/motion questions receive local track ledgers; never send
         # broad AVIS text layers to an exclusively visual Atlas request.
         if any(track_needed(q["question"]) for q in qs):
@@ -139,6 +161,15 @@ class AtlasAgent(HybridAgent):
             val=r.get("answer")
             if type(val) in (int,float) and math.isfinite(val):val=str(val)
             typ=kind(q)
+            if typ in ("order","duration"):
+                # A model's explicit event-time citation is also a citation;
+                # accept its literal actual sample even if duplicated evidence_s
+                # was omitted. Never resolve an approximate state as actual.
+                events=r.get("events")
+                for event in events[:12] if isinstance(events,list) else []:
+                    if not isinstance(event,dict) or not isinstance(event.get("observation"),str) or not event["observation"].strip():continue
+                    e=match(event.get("t"),pool,self.duration,actual=True)
+                    if e and e not in refs:refs.append(e)
             # Approximate run labels point back to an actual displayed crop.
             # Retain that link as partial evidence rather than inventing a new
             # frame. A matching representative is required, not merely a time.
@@ -153,6 +184,7 @@ class AtlasAgent(HybridAgent):
             has_visual=any(literal(e) for e in refs)
             interval=None
             reason=None
+            temporal_method=None
             if not r:reason="MODEL_MISSING_ANSWER"
             elif r.get("status") not in ("answered","partially_answered"):reason="MODEL_INSUFFICIENT"
             elif r.get("needs_more") is True:reason="MODEL_NEEDS_MORE"
@@ -169,19 +201,21 @@ class AtlasAgent(HybridAgent):
                     reason="UNBRACKETED_TRANSITION"
                 else:reason="TIMING_NOT_NEAR_EVIDENCE"
             elif typ in ("order","duration"):
-                events=r.get("events")
-                observations=[]
-                for event in events[:12] if isinstance(events,list) else []:
-                    if not isinstance(event,dict) or not isinstance(event.get("observation"),str) or not event["observation"].strip():continue
-                    e=match(event.get("t"),pool,self.duration,actual=True)
-                    if e and e in refs:observations.append((e["start_s"],event["observation"].strip().casefold()))
-                if len({t for t,_ in observations})<2 or len({v for _,v in observations})<2:reason="MISSING_DISTINCT_EVENT_OBSERVATIONS"
+                matched,temporal_method=temporal_observations(r,refs,pool,self.duration,getattr(self,"_temporal_pixels",{}),typ,val)
+                if not matched:reason="MISSING_DISTINCT_EVENT_OBSERVATIONS"
+                else:
+                    for e in matched:
+                        if e not in refs:refs.append(e)
             elif typ=="count_or_motion" and len({e["start_s"] for e in actual_refs})<2:
                 reason="MISSING_DISTINCT_TIMESTAMPS"
             elif not has_literal:reason="APPROXIMATE_STATE_ONLY"
             if reason is None and r.get("status")=="partially_answered":reason="MODEL_PARTIAL"
             out[i]=row_for(q,val,refs,reason,interval)
-            diagnostics[i]={"kind":typ,"reason":reason or "ACCEPTED","evidence_quality":out[i]["evidence_quality"],"matched_times":len({e["start_s"] for e in refs}),"candidate_present":isinstance(val,str) and bool(val.strip()),"model_answered":r.get("status")=="answered","model_requested_review":r.get("needs_more") is True}
+            if reason is None and temporal_method=="local_common_baseline":
+                out[i]["evidence_note"]="模型引用不同的实际采样画面，本地像素比较确认两个区域相对同场景早期可见背景的变化；不等于独立验证事件语义或全片完整性。"
+            elif reason is None and temporal_method=="local_distinct_states":
+                out[i]["evidence_note"]="模型引用了不同的实际采样画面，本地像素比较确认共同可见区域状态变化；不等于独立验证事件语义或全片完整性。"
+            diagnostics[i]={"kind":typ,"temporal_method":temporal_method,"reason":reason or "ACCEPTED","evidence_quality":out[i]["evidence_quality"],"matched_times":len({e["start_s"] for e in refs}),"candidate_present":isinstance(val,str) and bool(val.strip()),"model_answered":r.get("status")=="answered","model_requested_review":r.get("needs_more") is True}
         self._last_diagnostics=diagnostics
         return out,mapped
 
@@ -195,7 +229,8 @@ class AtlasAgent(HybridAgent):
             from .time_atlas import build
             temp=Path(tempfile.mkdtemp(prefix="time_atlas_",dir=self.ctx.create_work_dir()))
             out=temp/"atlas.jpg"
-            meta=build(self.ctx.local_video_path,self.duration,out,tracking=any(track_needed(q["question"]) for q in self.questions),cancelled=self.ctx.is_cancelled)
+            self._capture_temporal_pixels=any(kind(q["question"]) in ("order","duration") for q in self.questions)
+            meta=build(self.ctx.local_video_path,self.duration,out,tracking=any(track_needed(q["question"]) for q in self.questions),cancelled=self.ctx.is_cancelled,temporal_pixels=self._capture_temporal_pixels)
             raw=out.read_bytes()
             if not 0<len(raw)<=2*1024*1024:raise ValueError("atlas size")
         except Exception:
@@ -283,7 +318,7 @@ class AtlasAgent(HybridAgent):
                     self.sent.update(k for _,k in rows)
                     for i in pending:
                         before=answers[i]
-                        answers[i]=choose_review(before,second[i],genuinely_new)
+                        answers[i]=choose_review(before,second[i],genuinely_new,meta["fps"])
                         diagnostics["review"][i]["used_new_actual_evidence"]=any(e["id"] in genuinely_new and literal(e) for e in second[i]["evidence"])
                         diagnostics["review"][i]["selected_reason"]=answers[i]["evidence_reason"]
                     self.rounds.append({"stage":"review","questions":pending,"frames":[e["start_s"] for e,_ in rows],"detail":"high","atlas":True})

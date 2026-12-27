@@ -11,7 +11,7 @@ from .hybrid_agent import track_needed, sequence_required
 def kind(question):
     q=question.casefold()
     # Classify requested time, not merely a word such as "first" in an object question.
-    if any(w in q for w in ("how long", "duration", "持续多久", "多长时间", "持续几秒")):
+    if any(w in q for w in ("how long", "duration", "how many seconds", "time elapsed", "time between", "持续多久", "多长时间", "持续几秒", "相隔几秒", "间隔多久")):
         return "duration"
     time_request=bool(re.search(r"\b(?:at\s+(?:approximately\s+)?what\s+(?:time|second|timestamp)|what\s+(?:time|second|timestamp)\s+(?:did|does|was|is)|when\s+(?:did|does|was|is|do|will))\b",q))
     time_request |= any(w in q for w in ("什么时候","何时","第几秒","哪一秒","几秒时","什么时间","出现时间","消失时间"))
@@ -63,6 +63,97 @@ def validate_boundary(row,pool,duration,rate,answer,typ):
     if not 0<r-l<=max(.25,min(.50,1.5/max(rate,1)))+.002:return None
     if not l-.051<=v<=r+.051:return None
     return [start,end]
+
+
+def displayed_state_change(first,second):
+    """Check meaningful pixel change in the *common visible* source region.
+    
+    Inputs are (normalized ROI, downsampled actual pixels). This is structural
+    corroboration of the model's chosen evidence, not semantic classification.
+    Disjoint crops, near-duplicate pixels and matching state timestamps do not
+    establish a sequence; never compare unshown portions of a source image.
+    """
+    if first is None or second is None:return False
+    import numpy as np
+    from PIL import Image
+    a,x=first[:2];b,y=second[:2]
+    common=(max(a[0],b[0]),max(a[1],b[1]),min(a[2],b[2]),min(a[3],b[3]))
+    if common[2]-common[0]<.025 or common[3]-common[1]<.025:return False
+    def crop(roi,pixels):
+        h,w=pixels.shape[:2]
+        l,t,r,d=common
+        rect=(max(0,math.ceil((l-roi[0])/(roi[2]-roi[0])*w-1e-6)),
+              max(0,math.ceil((t-roi[1])/(roi[3]-roi[1])*h-1e-6)),
+              min(w,math.floor((r-roi[0])/(roi[2]-roi[0])*w+1e-6)),
+              min(h,math.floor((d-roi[1])/(roi[3]-roi[1])*h+1e-6)))
+        if rect[2]-rect[0]<3 or rect[3]-rect[1]<3:return None
+        return Image.fromarray(pixels).crop(rect)
+    x,y=crop(a,x),crop(b,y)
+    if x is None or y is None:return False
+    width=min(x.width,y.width,64);height=min(x.height,y.height,36)
+    if width*height<36:return False
+    d=np.max(np.abs(np.asarray(x.resize((width,height),Image.Resampling.BOX),dtype=np.int16)-
+                    np.asarray(y.resize((width,height),Image.Resampling.BOX),dtype=np.int16)),axis=-1)
+    # Suppress isolated coding noise and require a spatially material change.
+    return np.count_nonzero(d>=30)>=max(6,math.ceil(.025*d.size))
+
+def temporal_observations(row,refs,pool,duration,pixels,typ,answer):
+    """Resolve explicit semantic observations or ordered visual citations.
+    
+    Optional role descriptions should not be a mandatory output-format hurdle.
+    In their absence accept only model-cited literal samples with independently
+    detectable distinct visual states in their common visible region, or two
+    disjoint changes against an earlier shown common-scene baseline. This
+    measures structural evidence; it does not prove the model's interpretation.
+    """
+    events=row.get("events")
+    observations=[]
+    citations=[e for e in refs if literal(e)]
+    for event in events[:12] if isinstance(events,list) else []:
+        if not isinstance(event,dict) or not isinstance(event.get("observation"),str) or not event["observation"].strip():continue
+        e=match(event.get("t"),pool,duration,actual=True)
+        if e:
+            observations.append((e,event["observation"].strip().casefold()))
+    for j,(a,role_a) in enumerate(observations):
+        for b,role_b in observations[j+1:]:
+            if a["start_s"]==b["start_s"] or role_a==role_b:continue
+            p,q=pixels.get(a["id"]),pixels.get(b["id"])
+            if p is not None and q is not None:
+                # Explicit distinct semantic roles can refer to disjoint actual
+                # crops. For shared regions, reject near-identical evidence.
+                ra,rb=p[0],q[0]
+                overlapping=min(ra[2],rb[2])-max(ra[0],rb[0])>=.025 and min(ra[3],rb[3])-max(ra[1],rb[1])>=.025
+                if overlapping and not displayed_state_change(p,q):continue
+            if typ=="duration":
+                try:value=float(answer)
+                except (ValueError,TypeError):continue
+                if not math.isfinite(value) or abs(abs(b["start_s"]-a["start_s"])-value)>.25:continue
+            return [a,b],"explicit_roles"
+    # If the model explicitly supplied roles but they were contradictory,
+    # duplicate or unmatchable, don't silently discard them to pass the gate.
+    if isinstance(events,list) and events:return [],None
+    if typ!="order":return [],None
+    for j,a in enumerate(citations):
+        for b in citations[j+1:]:
+            if a["start_s"]==b["start_s"]:continue
+            x,y=pixels.get(a["id"]),pixels.get(b["id"])
+            if displayed_state_change(x,y):
+                return [a,b],"local_distinct_states"
+            # Disjoint ROIs can depict separate events (e.g. a switch and lamp).
+            # Require two model-cited actual crops and a *shown*, earlier,
+            # same-scene full-frame baseline witnessing change in both ROIs.
+            # Do not compare across scene cuts or infer that unseen frames agree.
+            if not x or not y or len(x)<3 or len(y)<3 or x[2]!=y[2]:continue
+            ra,rb=x[0],y[0]
+            disjoint=min(ra[2],rb[2])<=max(ra[0],rb[0]) or min(ra[3],rb[3])<=max(ra[1],rb[1])
+            if not disjoint:continue
+            for base in pool:
+                if not literal(base) or base["start_s"]>=min(a["start_s"],b["start_s"]):continue
+                z=pixels.get(base["id"])
+                if not z or len(z)<3 or z[2]!=x[2] or z[0]!=(0,0,1,1):continue
+                if displayed_state_change(z,x) and displayed_state_change(z,y):
+                    return [a,b,base],"local_common_baseline"
+    return [],None
 
 def review_plan(meta,pending,questions,mapped,answers,duration,existing,limit):
     """Reserve complete boundary pairs before generic ranked frame recovery."""
@@ -157,7 +248,7 @@ def row_for(question,value,refs,reason=None,interval=None):
     if interval is not None:result["evidence_interval_s"]=interval
     return result
 
-def choose_review(first,second,new_ids):
+def choose_review(first,second,new_ids,rate=6):
     """Use visible evidence; do not require new references merely as a formality.
 
     Contradictions without stronger newly observed evidence are abstentions.
@@ -179,6 +270,20 @@ def choose_review(first,second,new_ids):
         try:same=math.isfinite(float(first["answer"])) and float(first["answer"])==float(second["answer"])
         except (ValueError,TypeError):pass
     if not same:
+        # Different rounded point estimates within one local sampling interval
+        # can describe the same observed transition. Do not manufacture an
+        # exact onset; preserve a tentative estimate only with shared actual
+        # observations and a bounded difference. Counts are never merged.
+        if a==b=="partially_answered" and kind(first["question"]) in ("onset","offset") and first.get("evidence_reason")==second.get("evidence_reason")=="UNBRACKETED_TRANSITION":
+            try:
+                x,y=float(first["answer"]),float(second["answer"])
+                times_a={e["start_s"] for e in first["evidence"] if literal(e)}
+                times_b={e["start_s"] for e in second["evidence"] if literal(e)}
+                gap=max(.10,min(.25,1/max(rate,1)))
+                shared=times_a & times_b
+                if math.isfinite(x) and math.isfinite(y) and abs(x-y)<=gap+1e-6 and any(max(abs(t-x),abs(t-y))<=gap+1e-6 for t in shared):
+                    return second if min(abs(t-y) for t in shared)<min(abs(t-x) for t in shared) else first
+            except (ValueError,TypeError):pass
         # Only a structurally supported replacement backed by genuinely new
         # actual picture can override a different tentative original answer.
         if b=="answered" and has_new:return second
