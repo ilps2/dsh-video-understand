@@ -20,6 +20,6 @@ with tempfile.TemporaryDirectory(prefix="avis-lite-eval-") as tmp:
              for a in result.get("answers",[])]
     print(json.dumps({"elapsed_s":elapsed,"usage":result.get("usage") or {},"frames":result.get("routing",{}).get("frames_sent",0),
                       "scan_s":md.get("hybrid",{}).get("scan",{}).get("elapsed_s",0),
-                      "reviewed_questions":sum(len(r["questions"]) for r in md.get("hybrid",{}).get("rounds",[]) if r["stage"]=="review"),
+                      "engine_mode":md.get("hybrid",{}).get("mode"),"reviewed_questions":sum(len(r["questions"]) for r in md.get("hybrid",{}).get("rounds",[]) if r["stage"]=="review"),
                       "warnings":[w.get("code") for w in result.get("warnings",[])],
                       "errors":[e.get("code") for e in result.get("errors",[])],"answers":answers},ensure_ascii=False))

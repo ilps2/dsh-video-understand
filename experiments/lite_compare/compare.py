@@ -15,7 +15,7 @@ def hybrid(path,v,qs,root,python,budget,mode):
         return [],{"elapsed_s":time.monotonic()-start,"error":type(e).__name__,"request_id":mode+"-"+v["id"]},None
     total=time.monotonic()-start;usage=data.get("usage") or {}
     rec={"elapsed_s":total,"pipeline_elapsed_s":data["elapsed_s"],"request_id":mode+"-"+v["id"],
-         "frames":data["frames"],"scan_s":data["scan_s"],"reviewed_questions":data["reviewed_questions"],
+         "engine_mode":data.get("engine_mode"),"frames":data["frames"],"scan_s":data["scan_s"],"reviewed_questions":data["reviewed_questions"],
          "warning_codes":data["warnings"],"error_codes":data["errors"],"error":None}
     if not usage or usage.get("unknown_usage_requests") or not usage.get("requests"):
         rec["error"]="missing_usage_or_no_request";rec["known_peak_cny"]=usage.get("estimated_cost_cny_peak",0);return [],rec,None

@@ -1,0 +1,55 @@
+name: AVIS 0.6.0 release-candidate blind validation
+on:
+  push:
+    branches: [benchmark/dvb50-release-atlas]
+    paths: ['.github/dvb50-release-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d1c59bbebde850fc695291664a9a06cdbefc4630
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0a3b62d26a1ed281025a7c432828231ef4637645
+          path: old-lite
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated minimal runtimes and regression
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r product/engine/requirements-lite.txt
+          python -m venv "$RUNNER_TEMP/product-lite"
+          "$RUNNER_TEMP/product-lite/bin/python" -m pip install -r product/engine/requirements-lite.txt pytest
+          (cd product && "$RUNNER_TEMP/product-lite/bin/python" -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py)
+          "$RUNNER_TEMP/product-lite/bin/python" -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+          python -m venv "$RUNNER_TEMP/old-lite"
+          "$RUNNER_TEMP/old-lite/bin/python" -m pip install -r old-lite/engine/requirements-lite.txt
+      - name: Generate blind clips and verify
+        run: |
+          python experiments/lite_compare/generate.py --out "$RUNNER_TEMP/dvb-release" --workers 3
+          python experiments/lite_compare/release_compare.py --dataset "$RUNNER_TEMP/dvb-release" --out "$RUNNER_TEMP/dvb-release-results" --new-root product --old-root old-lite --new-python "$RUNNER_TEMP/product-lite/bin/python" --old-python "$RUNNER_TEMP/old-lite/bin/python"
+      - name: Run authorized final release comparison
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/lite_compare/release_compare.py --dataset "$RUNNER_TEMP/dvb-release" --out "$RUNNER_TEMP/dvb-release-results" --new-root product --old-root old-lite --new-python "$RUNNER_TEMP/product-lite/bin/python" --old-python "$RUNNER_TEMP/old-lite/bin/python" --run --budget-cny 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dvb50-release-atlas-results
+          path: ${{ runner.temp }}/dvb-release-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
