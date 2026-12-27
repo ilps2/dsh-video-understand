@@ -69,14 +69,16 @@ def test_only_unresolved_review_and_unknown_budget(tmp_path):
         rr=[float(re.search(r"timestamp=([0-9.]+)s",x["text"]).group(1)) for x in body["messages"][-1]["content"] if x.get("type")=="text" and x["text"].startswith("Frame evidence_id=")]
         assert rr
         assert "Prior candidates (not facts)" in body["messages"][-1]["content"][-1]["text"]
-        # No valid narrow temporal bracket: remain insufficient rather than
-        # accepting arbitrary far-apart samples.
-        return response([answer(2,[0.0,rr[-1]],"2.0")])
+        # A real nearby sample but no valid boundary pair: preserve an
+        # explicitly tentative estimate rather than claiming exact onset.
+        t=min(rr,key=lambda t:abs(t-2.0))
+        return response([answer(2,[t],str(t))])
     AtlasAgent(c,config=CFG,transport=transport).run()
     assert len(calls)==2
     assert c.avis["answers"][0]["answer"]=="red"
     assert c.avis["metadata"]["hybrid"]["rounds"][1]["questions"]==[2]
-    assert c.avis["answers"][1]["answer_status"]=="insufficient_evidence"
+    assert c.avis["answers"][1]["answer_status"]=="partially_answered"
+    assert c.avis["answers"][1]["evidence_quality"]=="partial"
     c=ctx(tmp_path,["What color is the screen?","When did the background change?"])
     calls.clear()
     def unknown(body,*_):
@@ -165,12 +167,13 @@ def test_temporal_policy_and_timestamp_matching():
     plan=review_plan({"fps":6,"shown_regions":[{"t":63.8,"runs_shown":[(63.5,64.0)]}]},[1],[{"question":"At what second does the card first appear?"}],{1:{"answer":"63.8"}},{1:{"evidence":[]}},100,[],3)
     assert plan==[63.3,63.5,63.7]
 
-def test_unrelated_temporal_observations_rejected(tmp_path):
+def test_unrelated_temporal_observations_mark_partial(tmp_path):
     c=ctx(tmp_path,["Which color appeared first?"],max_rounds=1)
     def transport(body,*_):
         return response([dict(answer(1,[0.0,2.5],"red"),events=[{"t":0.0,"observation":"same red"},{"t":2.5,"observation":"same red"}])])
     AtlasAgent(c,config=CFG,transport=transport).run()
-    assert c.avis["answers"][0]["answer_status"]=="insufficient_evidence"
+    assert c.avis["answers"][0]["answer_status"]=="partially_answered"
+    assert c.avis["answers"][0]["answer"]=="red"
     assert c.avis["metadata"]["hybrid"]["evidence_diagnostics"]["screen"][1]["reason"]=="MISSING_DISTINCT_EVENT_OBSERVATIONS"
 
 def test_order_requires_relevant_distinct_observations(tmp_path):
@@ -193,3 +196,78 @@ def test_pts_are_actual_source_frame_not_requested_seek(tmp_path):
     content,rows=agent.make_frames([2.1],"high",exact_pts=True)
     assert rows and rows[0][0]["start_s"]==pytest.approx(2.333,abs=.001)
     assert "timestamp=2.333s" in content[0]["text"]
+
+def test_partial_no_prose_role_not_forced_to_review(tmp_path):
+    c=ctx(tmp_path,["Which color appeared first?"])
+    calls=[]
+    def transport(body,*_):
+        calls.append(body)
+        return response([answer(1,[0.0,2.5],"red")])
+    AtlasAgent(c,config=CFG,transport=transport).run()
+    a=c.avis["answers"][0]
+    assert len(calls)==1
+    assert a["answer"]=="red" and a["answer_status"]=="partially_answered"
+    assert a["evidence_quality"]=="partial" and a["evidence_note"]
+    assert a["confidence"] is None
+
+def test_reject_wrong_time_and_unproved_absence(tmp_path):
+    c=ctx(tmp_path,["At what second did the screen change?","Does a TARGET card appear? If not answer ABSENT."],max_rounds=1)
+    def transport(body,*_):
+        return response([answer(1,[0.0],"4.8"),answer(2,[0.0,2.5],"ABSENT")])
+    AtlasAgent(c,config=CFG,transport=transport).run()
+    a,b=c.avis["answers"]
+    assert a["answer_status"]==b["answer_status"]=="insufficient_evidence"
+    assert a["evidence_reason"]=="TIMING_NOT_NEAR_EVIDENCE"
+    assert b["evidence_reason"]=="ABSENCE_NOT_PROVEN"
+
+def test_choose_review_preserves_valid_evidence_without_new_image():
+    from engine.atlas_evidence import row_for,choose_review
+    def e(t):return {"id":str(t),"start_s":t,"end_s":t,"source":"visual_l1","reason":"Atlas original sampled scene image"}
+    old=row_for("Which event came first?","red",[e(0),e(2.5)],"MISSING_DISTINCT_EVENT_OBSERVATIONS")
+    same=row_for(old["question"],"red",[e(0),e(2.5)],None)
+    assert choose_review(old,same,set())["answer_status"]=="answered"
+    different=row_for(old["question"],"blue",[e(0),e(2.5)],None)
+    assert choose_review(old,different,set())["evidence_reason"]=="CONFLICTING_CANDIDATES"
+    different["evidence"].append(e(3.0))
+    assert choose_review(old,different,{"3.0"})["answer"]=="blue"
+    partial=row_for(old["question"],"blue",[e(3.0)],"MISSING_DISTINCT_EVENT_OBSERVATIONS")
+    assert choose_review(old,partial,{"3.0"})["answer_status"]=="insufficient_evidence"
+    retract=row_for(old["question"],"",[e(3.0)],"MODEL_NEEDS_MORE")
+    assert choose_review(old,retract,{"3.0"})["evidence_reason"]=="REVIEW_MODEL_UNCERTAIN"
+
+def test_partial_visible_through_pipeline(tmp_path,monkeypatch):
+    from engine.pipeline import run_pipeline
+    c=ctx(tmp_path,["Which color appeared first?"],max_rounds=1)
+    def transport(body,*_):return response([answer(1,[0.0,2.5],"red")])
+    monkeypatch.setattr("engine.atlas_agent.AtlasAgent",lambda c,layer=None:AtlasAgent(c,layer,config=CFG,transport=transport))
+    result=run_pipeline(c)
+    assert not result["errors"] and not validate_result(result)
+    a=result["answers"][0]
+    assert a["answer"]=="red" and a["answer_status"]=="partially_answered"
+    assert a["evidence_quality"]=="partial" and a["evidence_note"]
+    a["evidence_quality"]="supported"
+    assert any("evidence_quality" in x for x in validate_result(result))
+
+def test_approximate_state_cannot_be_literal_frame():
+    agent=object.__new__(AtlasAgent)
+    agent.duration=5
+    agent.items={}
+    refs=agent._atlas_refs({"base_times":[0.0],"shown_regions":[{"t":2.5,"roi":[0,0,.5,.5],"runs_shown":[(2.0,3.0)]}]})
+    agent.questions=[{"id":1,"question":"What color is shown?"}]
+    agent.call=lambda *a,**kw:{"content":json.dumps({"answers":[answer(1,[2.0],"blue")]})}
+    out,_=agent._query([1],[],{e["id"] for e in refs},{"atlas_fps":6})
+    assert out[1]["answer_status"]=="partially_answered"
+    assert any("Atlas original crop" in e["reason"] and e["start_s"]==2.5 for e in out[1]["evidence"])
+
+def test_occlusion_color_is_tracking_not_order():
+    from engine.atlas_evidence import kind
+    assert kind("Which color disk emerges on the right after passing behind the gray barrier?")=="count_or_motion"
+    assert kind("Which symbol appears first in the central panel?")=="order"
+
+def test_model_partial_is_not_promoted_to_confirmed(tmp_path):
+    c=ctx(tmp_path,["What color is the screen?"],max_rounds=1)
+    def transport(body,*_):return response([dict(answer(1,[0.0],"red"),status="partially_answered")])
+    AtlasAgent(c,config=CFG,transport=transport).run()
+    a=c.avis["answers"][0]
+    assert a["answer"]=="red" and a["evidence_quality"]=="partial"
+    assert a["evidence_reason"]=="MODEL_PARTIAL"

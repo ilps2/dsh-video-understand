@@ -53,3 +53,14 @@ if (!fallbackRendered.includes('unknown video')) throw new Error('missing video 
 
 console.log(`PASS: ${name} (inject: ${inject.join(',')}), params=${Object.keys(tool.parameters.properties).join(',')}`)
 console.log('PASS: render compatible with video object (0.5.0) + legacy string')
+
+// Tentative answers must not be rendered as established facts.
+const partialRendered = tool.output.render({}, {
+  video: {source:'local'},duration_s:3,answers:[
+    {question:'When?',answer:'2.5',answer_status:'partially_answered',evidence_quality:'partial',evidence_note:'时间仅为估计'}
+  ]
+})[0].text
+if (!partialRendered.includes('暂定回答；证据不完整') || !partialRendered.includes('时间仅为估计')) {
+  throw new Error('partial answer uncertainty missing from tool rendering')
+}
+console.log('PASS: tentative answer and evidence note rendered')

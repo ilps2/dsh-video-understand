@@ -95,7 +95,13 @@ const OUTPUT_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: { question: { type: 'string' }, answer: { type: 'string' } },
+        properties: { question: { type: 'string' }, answer: { type: 'string' },
+          answer_status: { type: 'string' },
+          evidence_quality: { type: 'string' },
+          evidence_reason: { type: 'string' },
+          evidence_note: { type: 'string' },
+          evidence_interval_s: { type: 'array', items: { type: 'number' } },
+        }, additionalProperties: true,
       },
     },
   },
@@ -136,6 +142,7 @@ export function apply(ctx, config = {}) {
       '用户提到"理解这个视频/视频讲了什么/总结视频"或给出视频链接时使用。' +
       '可选 questions 数组自定义要问的问题（默认 3 问：核心内容/亮点/适合人群）。' +
       '可选 hybrid=true 启用DeepSeek Flash 时空压缩图优先与按需补帧，或 evidenceAgent=true 使用工具循环；两者互斥；privacyMode 明确控制数据流。' +
+      'Hybrid 的 partially_answered 是有视觉支撑但证据不完整的候选；对用户保留此标记和 evidence_note，不得将估计冒充已确认事实。' +
       '可选 budgetCny 设定预算（证据 Agent 使用峰时保守估算限制全部 API 调用）。' +
       '数据流：AVIS 本地抽取；remote_answer 发送信息层和问题；remote_visual 额外上传选定帧至配置的模型服务。',
     parameters: {
@@ -204,7 +211,10 @@ export function apply(ctx, config = {}) {
             : video.local_path || video.source || video.path || 'unknown video'
         const lines = [`🎬 ${videoLabel}（${value.duration_s}s）`]
         for (const a of value.answers || []) {
-          lines.push(`\n❓ ${a.question}\n${a.answer}`)
+          const partial = a.answer_status === 'partially_answered' || a.evidence_quality === 'partial'
+          const prefix = partial ? '【暂定回答；证据不完整】' : ''
+          const note = a.evidence_note && a.evidence_quality !== 'supported' ? `\n⚠️ ${a.evidence_note}` : ''
+          lines.push(`\n❓ ${a.question}\n${prefix}${a.answer}${note}`)
         }
         lines.push(`\n— token 压缩 ${value.token_compression_pct}% | 成本估算${value.cost_estimate_complete === false ? '（部分请求缺少 usage）' : ''} ≈ ${value.cost_cny} 元 | 耗时 ${value.elapsed_s}s`)
         for (const warning of value.warnings || []) lines.push(`⚠️ ${warning.message}`)

@@ -14,7 +14,7 @@ import urllib.error
 from .hybrid_agent import HybridAgent, AUDIO_WORDS, audio_only, fine, insufficient, track_needed, valid_region, vision_only
 from .evidence_agent import BudgetStop, dumps, parse_json
 from .event_index import plan_event_frames, line_candidates
-from .atlas_evidence import kind, match, validate_boundary, review_plan
+from .atlas_evidence import kind, match, validate_boundary, review_plan, literal, absence_value, temporal_value_near, row_for, choose_review, PARTIAL_REASONS
 
 MAX_ATLAS_DURATION=180
 MAX_REVIEW=6
@@ -76,18 +76,20 @@ def structured_tracks(index):
 class AtlasAgent(HybridAgent):
     def _atlas_refs(self,meta):
         items=[]
+        self._atlas_representatives={}
         for t in meta["base_times"]:
             items.append(self.item("visual_l1",t,t,"Atlas original sampled scene image"))
         for row in meta["shown_regions"]:
             t=row["t"];r=row["roi"]
-            items.append(self.item("visual_l1",t,t,"Atlas original crop at normalized region "+dumps(r)))
+            rep=self.item("visual_l1",t,t,"Atlas original crop at normalized region "+dumps(r));items.append(rep)
             # Only rendered endpoints of visually similar sampled states. Each
             # is explicitly approximate evidence, not a frame from a continuous interval.
             for a,b in row.get("runs_shown",[]):
                 for observed in {a,b}:
                     if abs(observed-t)>.04:
-                        items.append(self.item("visual_l1",observed,observed,
-                            f"Atlas approximate matching sampled state at {observed:.2f}s; representative crop {t:.2f}s, not continuous presence"))
+                        approx=self.item("visual_l1",observed,observed,
+                            f"Atlas approximate matching sampled state at {observed:.2f}s; representative crop {t:.2f}s region {dumps(r)}, not continuous presence")
+                        items.append(approx);self._atlas_representatives[approx["id"]]=rep["id"]
         return items
 
     def _query(self,ids,images,allowed,prefix,prior=None):
@@ -110,7 +112,7 @@ class AtlasAgent(HybridAgent):
                 "For text region use normalized full-frame coordinates; for a visible counting line give axis x/y and position 0..1. Questions: "+dumps(qs))
         temporal={q["id"]:kind(q["question"]) for q in qs if kind(q["question"]) in ("onset","offset","duration","order")}
         if temporal:
-            prompt+="\nTemporal questions only: "+dumps(temporal)+". For onset/offset, boundary_s=[before,after] must cite two actual shown samples immediately bracketing the transition (absence then presence for onset, presence then absence for offset). If clip begins with the event visible in the full frame use [null,0] for onset within this clip. Never infer absence from a cropped region. Approximate repeated-state times are locators, not literal frames. If only an occurrence is visible, preserve candidate answer and request adjacent frames at the suspected boundary. For order/duration cite the actual relevant events at distinct times; include events=[{t:sample_time,observation:short visible fact},...] to distinguish their roles. Do not use unrelated times merely to meet a quota."
+            prompt+="\nTemporal questions only: "+dumps(temporal)+". For onset/offset, boundary_s=[before,after] must cite two actual shown samples immediately bracketing the transition (absence then presence for onset, presence then absence for offset). If clip begins with the event visible in the full frame use [null,0] for onset within this clip. Never infer absence from a cropped region. Approximate repeated-state times are locators, not literal frames. If only an occurrence is visible, preserve candidate answer and request adjacent frames at the suspected boundary. For order/duration cite actual relevant events at distinct times; optionally include events=[{t:sample_time,observation:short visible fact},...] to distinguish their roles. Do not use unrelated times merely to meet a quota. If only part of the evidence is visible and you can still answer from a real sample, give your best visually supported answer, not a guess. If genuinely uncertain or no visible support, mark insufficient_evidence. Never conclude a target is absent throughout the video from sparse samples."
         # Only counting/motion questions receive local track ledgers; never send
         # broad AVIS text layers to an exclusively visual Atlas request.
         if any(track_needed(q["question"]) for q in qs):
@@ -137,18 +139,35 @@ class AtlasAgent(HybridAgent):
             val=r.get("answer")
             if type(val) in (int,float) and math.isfinite(val):val=str(val)
             typ=kind(q)
+            # Approximate run labels point back to an actual displayed crop.
+            # Retain that link as partial evidence rather than inventing a new
+            # frame. A matching representative is required, not merely a time.
+            actual_refs=[e for e in refs if literal(e)]
+            for e in refs[:]:
+                if literal(e):continue
+                rep_id=getattr(self,"_atlas_representatives",{}).get(e["id"])
+                if rep_id in allowed and rep_id in self.items:
+                    rep=self.items[rep_id]
+                    if rep not in refs:refs.append(rep)
+            has_literal=bool(actual_refs)
+            has_visual=any(literal(e) for e in refs)
+            interval=None
             reason=None
             if not r:reason="MODEL_MISSING_ANSWER"
-            elif r.get("status")!="answered":reason="MODEL_INSUFFICIENT"
+            elif r.get("status") not in ("answered","partially_answered"):reason="MODEL_INSUFFICIENT"
             elif r.get("needs_more") is True:reason="MODEL_NEEDS_MORE"
             elif not isinstance(val,str) or not val.strip():reason="MODEL_EMPTY_ANSWER"
-            elif not refs:reason="NO_VALID_TIMESTAMP"
+            elif not has_visual:reason="NO_VALID_TIMESTAMP"
+            elif absence_value(val) or (val.strip().casefold() in ("no","否","没有") and any(w in q.casefold() for w in ("never","throughout","entire video","从未","整个视频","全程"))):reason="ABSENCE_NOT_PROVEN"
             elif typ in ("onset","offset"):
                 bracket=validate_boundary(r,pool,self.duration,prefix.get("atlas_fps",6),val,typ)
                 if bracket:
                     for e in bracket:
                         if e not in refs:refs.append(e)
-                else:reason="UNBRACKETED_TRANSITION"
+                    interval=[bracket[0]["start_s"],bracket[-1]["start_s"]]
+                elif temporal_value_near(val,refs,prefix.get("atlas_fps",6),self.duration):
+                    reason="UNBRACKETED_TRANSITION"
+                else:reason="TIMING_NOT_NEAR_EVIDENCE"
             elif typ in ("order","duration"):
                 events=r.get("events")
                 observations=[]
@@ -157,12 +176,12 @@ class AtlasAgent(HybridAgent):
                     e=match(event.get("t"),pool,self.duration,actual=True)
                     if e and e in refs:observations.append((e["start_s"],event["observation"].strip().casefold()))
                 if len({t for t,_ in observations})<2 or len({v for _,v in observations})<2:reason="MISSING_DISTINCT_EVENT_OBSERVATIONS"
-            elif typ=="count_or_motion" and len({e["start_s"] for e in refs})<2:
+            elif typ=="count_or_motion" and len({e["start_s"] for e in actual_refs})<2:
                 reason="MISSING_DISTINCT_TIMESTAMPS"
-            diagnostics[i]={"kind":typ,"reason":reason or "ACCEPTED","matched_times":len({e["start_s"] for e in refs}),"candidate_present":isinstance(val,str) and bool(val.strip()),"model_answered":r.get("status")=="answered","model_requested_review":r.get("needs_more") is True}
-            if reason:
-                out[i]=insufficient(q,{"evidence":refs});continue
-            out[i]={"question":q,"answer":val,"answer_status":"answered","confidence":None,"evidence":refs}
+            elif not has_literal:reason="APPROXIMATE_STATE_ONLY"
+            if reason is None and r.get("status")=="partially_answered":reason="MODEL_PARTIAL"
+            out[i]=row_for(q,val,refs,reason,interval)
+            diagnostics[i]={"kind":typ,"reason":reason or "ACCEPTED","evidence_quality":out[i]["evidence_quality"],"matched_times":len({e["start_s"] for e in refs}),"candidate_present":isinstance(val,str) and bool(val.strip()),"model_answered":r.get("status")=="answered","model_requested_review":r.get("needs_more") is True}
         self._last_diagnostics=diagnostics
         return out,mapped
 
@@ -183,7 +202,7 @@ class AtlasAgent(HybridAgent):
             if temp is not None:shutil.rmtree(temp,ignore_errors=True)
             self.ctx.add_warning("ATLAS_LOCAL_FALLBACK","时空压缩图不可用，使用原轻量抽帧模式",stage="hybrid")
             return super().run()
-        answers={i:insufficient(q["question"]) for i,q in enumerate(self.questions,1)}
+        answers={i:row_for(q["question"],"",[],"NO_RESPONSE") for i,q in enumerate(self.questions,1)}
         index=meta["shared_index"]
         self.scan.update(sampled_frames=meta["samples"],fps=meta["fps"],event_candidates=len(index["events"]),
                          motion_fragments=len(index["tracks"]),elapsed_s=round(time.monotonic()-started,4),scan_complete=True)
@@ -214,7 +233,14 @@ class AtlasAgent(HybridAgent):
             self.sent.update(k for _,k in initial_raw)
             self.rounds.append({"stage":"atlas_screen","questions":list(answers),"frames":[e["start_s"] for e,_ in initial_raw],"detail":"high","atlas":True})
             answers.update(first)
-            pending=[i for i in answers if answers[i]["answer_status"]!="answered"]
+            pending=[i for i in answers if answers[i]["answer_status"]=="insufficient_evidence" or
+                     answers[i].get("evidence_reason") in ("UNBRACKETED_TRANSITION","MISSING_DISTINCT_TIMESTAMPS") or
+                     (answers[i].get("evidence_reason")=="MISSING_DISTINCT_EVENT_OBSERVATIONS" and
+                      len({e["start_s"] for e in answers[i]["evidence"] if literal(e)})<2)]
+            # A missing prose event-role field alone does not justify another
+            # paid call if the model already cited multiple actual observations.
+            # A single observed moment still benefits from targeted sampling.
+            if not pending:diagnostics["review_skipped"]="NO_TARGETED_REVIEW_NEEDED"
             if self.meter.unknown:
                 diagnostics["review_skipped"]="UNKNOWN_USAGE"
                 self.ctx.add_warning("HYBRID_USAGE_UNKNOWN","用量缺失，停止付费补帧",stage="hybrid")
@@ -223,7 +249,7 @@ class AtlasAgent(HybridAgent):
                 for i in pending:
                     row=mapped.get(i,{})
                     ts=bounded_times(row.get("seek_times"),self.duration);hints+=ts
-                    if kind(self.questions[i-1]["question"]) in ("order","duration"):
+                    if kind(self.questions[i-1]["question"]) in ("order","duration","count_or_motion"):
                         hints+=bounded_times(row.get("evidence_s"),self.duration)
                     if track_needed(self.questions[i-1]["question"]):
                         hits=line_candidates(index["tracks"],row.get("line"))
@@ -256,10 +282,10 @@ class AtlasAgent(HybridAgent):
                     diagnostics["review"]=self._last_diagnostics
                     self.sent.update(k for _,k in rows)
                     for i in pending:
-                        if second[i]["answer_status"]=="answered" and any(e["id"] in genuinely_new for e in second[i]["evidence"]):
-                            answers[i]=second[i]
-                        elif second[i]["answer_status"]=="answered":
-                            diagnostics["review"][i]["reason"]="REVIEW_NO_NEW_EVIDENCE"
+                        before=answers[i]
+                        answers[i]=choose_review(before,second[i],genuinely_new)
+                        diagnostics["review"][i]["used_new_actual_evidence"]=any(e["id"] in genuinely_new and literal(e) for e in second[i]["evidence"])
+                        diagnostics["review"][i]["selected_reason"]=answers[i]["evidence_reason"]
                     self.rounds.append({"stage":"review","questions":pending,"frames":[e["start_s"] for e,_ in rows],"detail":"high","atlas":True})
         except BudgetStop as e:
             diagnostics["review_skipped"]="BUDGET_OR_CANCELLED"
@@ -277,9 +303,8 @@ class AtlasAgent(HybridAgent):
             shutil.rmtree(temp,ignore_errors=True)
             if "screen" in diagnostics and "review" not in diagnostics and any(a["answer_status"]!="answered" for a in answers.values()):
                 diagnostics.setdefault("review_skipped","ROUND_LIMIT_OR_CANCELLED")
-            diagnostics["final"]={i:("ACCEPTED" if answers[i]["answer_status"]=="answered" else
-                diagnostics.get("review",{}).get(i,diagnostics.get("screen",{}).get(i,{})).get("reason","NO_RESPONSE"))
-                for i in answers}
+            diagnostics["final"]={i:answers[i]["evidence_reason"] for i in answers}
+            diagnostics["final_quality"]={i:answers[i]["evidence_quality"] for i in answers}
             self.ctx.avis["answers"]=[answers[i] for i in sorted(answers)]
             self.ctx.evidence=list(self.items.values())
             self.ctx.avis.setdefault("metadata",{}).update(agent_usage=self.meter.summary(),agent_frames_sent=self.sent_frames,

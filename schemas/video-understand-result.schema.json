@@ -161,6 +161,17 @@
             "type": "string",
             "enum": ["answered", "partially_answered", "insufficient_evidence", "unsupported_question", "failed"],
             "description": "答案状态"
+          },
+          "evidence_quality": {
+            "type": "string",
+            "enum": ["supported", "partial", "insufficient"],
+            "description": "证据结构充分性，不等于模型答案经过独立语义验证"
+          },
+          "evidence_reason": { "type": "string" },
+          "evidence_note": { "type": "string" },
+          "evidence_interval_s": {
+            "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2,
+            "description": "实际观察夹住时间边界的前后样本"
           }
         }
       },
