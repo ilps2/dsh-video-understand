@@ -1,0 +1,1 @@
+One release gate A/B run; 50 newly generated clips, 92 visual questions. Total conservative model usage ceiling CNY 0.90. No automatic paid retry.
