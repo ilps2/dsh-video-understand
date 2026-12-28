@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-video-understand)](https://www.npmjs.com/package/dsh-video-understand)
 [![GitHub stars](https://img.shields.io/github/stars/ilps2/dsh-video-understand)](https://github.com/ilps2/dsh-video-understand)
 
-低成本视频理解插件：给 dsh agent 注册 `video_understand` 工具——B站链接 / BV 号 / 本地视频 → AVIS 信息层（ASR 转写 + 场景结构 + 运动对象轨迹 + YOLO 语义）→ 摘要+问答。采用 Python 引擎：核心层需 faster-whisper / opencv / yt-dlp（约 200-300MB），可选语义层另需约 2GB 的 torch / transformers / ultralytics，内置 doctor --fix 一键建 venv 并装齐两者。
+低成本视频理解插件：给 dsh agent 注册 `video_understand` 工具——B站链接 / BV 号 / 本地视频 → AVIS 本地视觉索引与时空压缩图 → 图片模型问答。轻量 Hybrid 路径仅需 FFmpeg / FFprobe + NumPy / xxhash / Pillow（URL 下载另需 yt-dlp），无需安装视觉或语音模型权重。旧 ASR、完整语义层（CLIP / YOLO）保留为按需扩展。
 
 ## 安装
 
@@ -110,7 +110,7 @@ python engine/understand_video.py ./video.mp4 --no-download --hybrid \
 
 DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hybrid":true,"level":"l2","privacyMode":"remote_visual","budgetCny":0.15}`。插件按调用的模式懒安装依赖；本地 Hybrid 使用 lite，URL 才增加 yt-dlp；`hybridAsr:true` / `--hybrid-asr` 显式启用可选 ASR 扩展（可能下载语音权重）。需要旧模式或完整语义层时才使用对应完整依赖；默认 Hybrid 不提示构建 CLIP；npm 包不再内含 YOLO 权重，高级轨迹语义标签可通过环境变量 `AVIS_YOLO_MODEL` 指向自行准备的可选权重。可使用 `npx dsh-video-understand doctor --lite --fix` 安装轻量环境。
 
-- 在明确允许视觉上传的 Hybrid 路径，符合条件的横屏短/中长视频（≤180 秒、未指定独立时间窗）默认使用 **Time Atlas 时空压缩图**：FFmpeg + NumPy 低分辨率扫描，场景背景、去重后的真实局部画面、时间/出现段数、近似轨迹汇集为一张图；Pillow 仅负责渲染，不需要视觉权重。最多 6 fps / 720 样本，不适配画面、指定时间窗、音频/混合问题则走已有轻量事件索引路径。180–1800秒横屏、局部视觉事实/文字检索问题使用分段 Atlas 两级定位：一次≤2400样本低分辨率扫描，按场景变化附近切段，每段筛选≤4个不重复的代表状态，合并≤4张总览图；模型仅返回候选图块编号，本地校验后最多两轮上传原始高清画面核验（每轮≤6张）。总览仅定位，不作为答案证据；全片计数、缺失、全局时序、超长或明确时间窗仍走轻量回退。明确的采样不足不是完整视频证据。
+- 在明确允许视觉上传的 Hybrid 路径，符合条件的横屏短/中长视频（≤180 秒、未指定独立时间窗）默认使用 **Time Atlas 时空压缩图**：FFmpeg + NumPy 低分辨率扫描，场景背景、去重后的真实局部画面、时间/出现段数、近似轨迹汇集为一张图；Pillow 仅负责渲染，不需要视觉权重。最多 6 fps / 720 样本，不适配画面、指定时间窗、音频/混合问题则走已有轻量事件索引路径。超过180秒且不超过1800秒的横屏视频、局部视觉事实/文字检索问题使用分段 Atlas 两级定位：一次≤2400样本低分辨率扫描，按场景变化附近切段，每段筛选≤4个不重复的代表状态，合并≤4张总览图；模型仅返回候选图块编号，本地校验后最多两轮上传原始高清画面核验（每轮≤6张）。总览仅定位，不作为答案证据；全片计数、缺失、全局时序、超长或明确时间窗仍走轻量回退。明确的采样不足不是完整视频证据。
 - 显式读取/小字/序列号等精细文字问题首轮附加最多两张原分辨率（长边上限 1800）全图/局部高清图；其他问题仅发送一张 Atlas。只有模型仍不确定、缺少实际时间边界或只有单时刻证据时才进行最多六张图（含原Atlas）的定向复核，同次运行共享本地候选索引。
 - 计数/追踪问题使用局部背景差分、连通区域和颜色/速度关联；紧凑轨迹时间与坐标、可见线候选及过线假设辅助模型，不把运动片段等同真实对象身份或最终数量。不能可靠处理动态镜头、严重遮挡或任意相似对象时，应保留证据不足。
 - 未匹配的视觉证据、过长/复杂视频或 Atlas 本地生成失败时保留原 Hybrid 逻辑（8 张初筛，最多 24 张图）；明确的时间窗不扩展；一旦发起模型调用则不会因错误自动重跑付费路径。
@@ -122,6 +122,26 @@ DSH：`{"target":"video.mp4","questions":["有几个不同物体出现？"],"hyb
 - `avis.metadata.hybrid.evidence_diagnostics` 记录首轮/复核/最终原因码、匹配时间数量及是否提出补帧，不记录候选答案正文；区分模型主动弃答、时间引用无效、边界未被夹住、缺少不同事件观察、预算/调用中止等情况。
 - 离线诊断：`python experiments/benchmark_event_locator.py --dataset /path/to/DynamicVideoBench50/dataset`，比较固定帧、旧定位和新版定位的标注区间覆盖率，不向模型提供答案、不调用任何 API。覆盖率不是模型准确率。
 - 真模型对照：`python experiments/benchmark_hybrid_dvb.py --dataset /path/to/DynamicVideoBench50/dataset` 默认仅验证题库；显式添加 `--run --budget-cny 3` 才调用模型（同一批92道视觉题，固定8/24帧与 Hybrid、端到端时延与费用）。只有准确率和每正确题成本的真实对照才能证明优势。此前单图实验：50段92道程序化视觉题，Atlas 91.3%、2.12秒、¥0.083 闲时估算，Lite Hybrid 87.0%、4.39秒、¥0.409；[可复查实验](https://github.com/ilps2/dsh-video-understand/actions/runs/52077580708)。此结果仅为程序化合成视频，不是通用真实视频保证。
+
+### 0.6.1 实测与适用范围
+
+以下均使用官方 DeepSeek Flash 图片输入，比较正式 0.6.0 与新版本的同视频同问题；费用为按量估计，不是服务商硬限额。合成测试为 14–105 秒视频，检验短/中时长 Time Atlas 的回归，实际长视频则走分段 Atlas。两种测试不得混为一谈。
+
+| 指标 | 0.6.0 | 0.6.1 |
+|---|---:|---:|
+| 50段新随机视频，92题严格正确 | 73/92 (79.3%) | 84/92 (91.3%) |
+| 含暂定正确 | 73/92 | 90/92 (97.8%) |
+| 确认错误 / 真正弃答 | 5 / 14 | 0 / 2 |
+| 反事实双题均正确（严格） | 19/25 | 23/25 |
+| 全部事件标注区间覆盖 | 68/90 | 82/90 |
+| 平均端到端耗时 | 2.73s | 2.92s |
+| 峰时总成本估算 | ¥0.248 | ¥0.301 |
+| 12分05秒独立真实视频，定向检索 | 5/10 | 10/10 |
+| 该真实视频精确画面证据（人工核验） | 4/10 | 9/10 |
+| 该真实视频平均每5题耗时 | 23.93s | 21.67s |
+| 该真实视频峰时总成本估算 | ¥0.0973 | ¥0.0330 |
+
+[50段随机盲测记录](https://github.com/ilps2/dsh-video-understand/actions/runs/52208172621)。合成题中两个不存在事件问题均保守弃答（旧版答对），瞬时事件一题及顺序五题答对但仅标记暂定。真实视频测试仅两段同类旅行视频、检索题样本小；一次准确的事实答案也可能引用相近但不完全匹配的镜头。不能据此承诺所有视频、题型或原生视频模型对照的表现。
 
 ### 可复现基准
 

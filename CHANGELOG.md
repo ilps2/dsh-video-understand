@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 (2026-12-28)
+- feat(segmented-atlas): bounded two-stage, question-guided visual fact/OCR retrieval for eligible landscape videos >180s and ≤1800s. Select diverse representative states per segment and locate via compact overview images, then verify original frames at decoded source PTS. Overview images are locators, not answer evidence. No model weights or entire video/audio uploads; unsupported modes retain the established Hybrid fallback.
+- fix(atlas): verify actual before/after temporal observations, compare shared visible source pixels, preserve valid candidates for bounded review, and use decoded source PTS rather than requested seek timestamps.
+- feat(evidence): distinguish `answered/supported`, `partially_answered/partial` (explicitly tentative), and `insufficient_evidence/insufficient`; retain evidence notes and diagnostics without exposing raw intermediate answers. Supported indicates valid evidence structure, not independently verified semantics.
+- test: fresh, paired 50-clip/92-question synthetic visual regression vs 0.6.0: confirmed correct 73/92 → 84/92; correct including tentative 90/92; confirmed wrong 5 → 0; true abstentions 14 → 2, both absence-control questions. Paired strict 19/25 → 23/25. Mean wall time 2.73s → 2.92s, peak estimated total CNY 0.248 → 0.301, [run](https://github.com/ilps2/dsh-video-understand/actions/runs/52208172621). These 14–105s clips test short/mid-duration regression, not the >180s segmented route.
+- test: on a separate 12m05s travel video, localized fact retrieval 5/10 → 10/10, manually verified exact visual evidence 4/10 → 9/10, mean end-to-end time 23.93s → 21.67s, total peak estimated cost CNY 0.0973 → 0.0330. Small, same-genre sample; not a universal performance guarantee. Absence, global counts and causal order across long videos remain out of scope for segmented Atlas.
+
 ## 0.6.0 (2026-12-27)
 - feat(atlas): Time Atlas first for eligible visual Hybrid requests; one compressed multi-time image, up-front precise OCR crops, structured motion-fragment and boundary hypotheses, shared index and only unresolved-question review. No neural weights; Pillow only for layout.
 - feat(lite): NumPy + FFmpeg regional novelty/event index, lightweight motion fragments and line-crossing candidates, grouped review and OCR crop evidence, small cached metadata only, optional ASR/URL dependency profiles.
