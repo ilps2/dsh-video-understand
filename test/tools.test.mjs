@@ -64,3 +64,5 @@ if (!partialRendered.includes('暂定回答；证据不完整') || !partialRende
   throw new Error('partial answer uncertainty missing from tool rendering')
 }
 console.log('PASS: tentative answer and evidence note rendered')
+
+await import('./runtime.test.mjs')

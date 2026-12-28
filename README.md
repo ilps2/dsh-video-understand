@@ -30,7 +30,7 @@ npm install dsh-video-understand
 
 也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.1`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
 
-**运行要求**：Python 3.9+、FFmpeg / FFprobe（Windows 请确保命令可在 PATH 中找到）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.1 已通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
+**运行要求**：Python 3.9+、FFmpeg / FFprobe（插件会额外检测 Windows 常见安装位置及 Python Launcher、macOS Homebrew；无法找到时按下文安装）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.1 已通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
 
 ### 环境自检
 
@@ -38,6 +38,23 @@ npm install dsh-video-understand
 npx dsh-video-understand doctor --lite        # 轻量依赖自检
 npx dsh-video-understand doctor --lite --fix  # 一键安装轻量依赖
 ```
+
+Windows 如缺少 Python/FFmpeg 本体，可在 PowerShell 运行以下命令（需 Node.js/npm 与 WinGet，按系统安装提示确认）：
+
+```powershell
+npx dsh-video-understand doctor --lite --fix --install-system-deps
+```
+
+此显式选项仅对 Windows 缺失组件调用 WinGet；插件普通调用和普通 `--fix` **不会静默安装系统程序**。也可以手动执行（已有组件可跳过）：
+
+```powershell
+winget install --id Python.Python.3.12 --exact --source winget
+winget install "FFmpeg (Essentials Build)" --exact --source winget
+```
+
+安装后关闭并重新打开 DSH/PowerShell；使用 `python --version`（或 `py -3 --version`）、`ffmpeg -version`、`ffprobe -version` 和轻量 doctor 核验。如 FFmpeg 是手工解压的便携版，设置 `VIDEO_UNDERSTAND_FFMPEG_DIR` 指向同时含 ffmpeg/ffprobe 的绝对目录。插件只修正自己启动的 Python 子进程 PATH；不会修改 Windows 全局 PATH。FFmpeg 和 FFprobe 会实际执行版本检测，不只检查文件是否存在。
+
+若通过 npm/npx 在 DSH 之外运行 doctor，Python 库的隔离环境可能与 DSH 插件自己的 .venv 不同；DSH 首次调用仍会按请求模式补齐自己的依赖。
 
 语音转写和完整语义层（torch/CLIP/YOLO 等）为按需扩展，不是轻量 Hybrid 的前置条件。
 
@@ -69,7 +86,8 @@ AVIS 的视频解码、语音转写、场景与轨迹抽取均在本地进行。
 | `LLM_MODEL` | ❌ | 模型名（MiMo 默认 `mimo-v2.5`；DeepSeek 默认 `deepseek-flash`） |
 | `DEEPSEEK_API_KEY` | ❌ | 官方 DeepSeek 密钥，自动配对官方端点和 Flash |
 | `VLM_MODEL` | ❌ | 普通视觉模式可独立覆盖视觉模型 |
-| `VIDEO_UNDERSTAND_PYTHON` | ❌ | Python 解释器路径（自动检测有依赖的 Python） |
+| `VIDEO_UNDERSTAND_PYTHON` | ❌ | Python 解释器路径（自动检测运行有效的 Python 3.9+） |
+| `VIDEO_UNDERSTAND_FFMPEG_DIR` | ❌ | 同时包含 ffmpeg 与 ffprobe 的绝对目录；未设置自动定位 |
 | `BILI_DOWNLOAD_SCRIPT` | ❌ | bilibili-downloader 脚本路径（下载 B站视频用） |
 
 > \* 未设置 `LLM_API_KEY` 时，自动从 `~/.dsh/.credentials.yaml` 读取（普通模式优先 `XIAOMI_API_KEY`；证据 Agent 优先 `DEEPSEEK_API_KEY`）。一个 key 搞定。

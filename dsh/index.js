@@ -109,10 +109,11 @@ const OUTPUT_SCHEMA = {
 
 const TIMEOUT_MS = 15 * 60_000 // pipeline can take minutes (download + ASR + LLM)
 
-function runScript(python, script, args, signal) {
+function runScript(python, script, args, signal, childEnv) {
   return new Promise((resolve, reject) => {
     const proc = spawn(python, [script, ...args], {
-      env: { ...process.env },
+      env: childEnv,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stdout = ''
@@ -129,7 +130,8 @@ function runScript(python, script, args, signal) {
 }
 
 // Python 环境：检测 + 首次调用懒安装（共享实现见 dsh/env.mjs）
-import { detectPython, ensurePythonEnv } from './env.mjs'
+import { ensurePythonEnv } from './env.mjs'
+import { runtime, mediaInstallHint } from './runtime.mjs'
 
 export function apply(ctx, config = {}) {
   const script = config.scriptPath || process.env.VIDEO_UNDERSTAND_SCRIPT || DEFAULT_SCRIPT
@@ -258,16 +260,28 @@ export function apply(ctx, config = {}) {
       for (const q of args.questions || []) {
         cliArgs.push('--ask', q)
       }
+      // GUI hosts can inherit stale PATH. Locate both real media tools before installing
+      // Python dependencies or spending API money; pass the repaired PATH to Python only.
+      const media = runtime.media()
+      if (!media.ffmpeg || !media.ffprobe) {
+        const missing = [!media.ffmpeg && 'FFmpeg', !media.ffprobe && 'FFprobe'].filter(Boolean).join(' / ')
+        throw new Error(`未找到可运行的 ${missing}。请运行：${mediaInstallHint()}；或设置 VIDEO_UNDERSTAND_FFMPEG_DIR 为包含两个程序的目录。安装后彻底退出并重启 DSH。Windows 可运行 npx dsh-video-understand doctor --lite --fix --install-system-deps。`)
+      }
       // 首次调用时确保 Python 环境就绪（.venv 懒安装，仅一次）
       let python = configuredPython
+      if (python) {
+        const selected = runtime.probePython(python)
+        if (!selected) throw new Error('插件 pythonPath 指向无效的解释器，需 Python 3.9+')
+        python = selected.path
+      }
       if (!python) {
         try {
           python = await ensurePythonEnv({ profile: args.hybrid === true && args.buildLayer !== true && !['local_extract','fully_local'].includes(args.privacyMode) ? liteProfile : 'full', log: (m) => console.error(`[video-understand] ${m}`) })
         } catch (error) {
-          throw new Error(`video_understand 环境准备失败: ${error.message}\n可运行 npx dsh-video-understand doctor 逐项排查。`)
+          throw new Error(`video_understand 环境准备失败: ${error.message}\n可运行 npx dsh-video-understand doctor --lite 逐项排查（Hybrid）。`)
         }
       }
-      const stdout = await runScript(python, script, cliArgs, exec.signal)
+      const stdout = await runScript(python, script, cliArgs, exec?.signal, media.env)
       let parsed
       try {
         parsed = JSON.parse(stdout.slice(stdout.indexOf('{')))

@@ -9,12 +9,13 @@
 //   npx dsh-video-understand doctor --fix  # 自动修复（懒安装 .venv + 核心依赖）
 //   npx dsh-video-understand doctor --json # 机器可读（供 host/agent 排障）
 
-import { spawnSync, execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { detectPython as detectPythonShared, ensurePythonEnv, hasCoreDeps, VENV_PY } from '../dsh/env.mjs'
+import { detectPython as detectPythonShared, ensurePythonEnv, VENV_PY } from '../dsh/env.mjs'
+import { runtime, pythonInstallHint, mediaInstallHint } from '../dsh/runtime.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.join(__dirname, '..')
@@ -22,16 +23,19 @@ const IS_WIN = process.platform === 'win32'
 const JSON_MODE = process.argv.includes('--json')
 const FIX_MODE = process.argv.includes('--fix')
 const LITE_MODE = process.argv.includes('--lite')
+const INSTALL_SYSTEM = process.argv.includes('--install-system-deps')
+const profile = LITE_MODE ? 'lite' : 'full'
+if (INSTALL_SYSTEM && (!IS_WIN || !FIX_MODE || JSON_MODE)) {
+  console.error('--install-system-deps 仅支持 Windows，须同时指定 --fix，且不能与 --json 同用。')
+  process.exit(2)
+}
 
 // ---------------------------------------------------------------- helpers
 
-function which(cmd) {
-  const r = spawnSync(IS_WIN ? 'where' : 'which', [cmd], { encoding: 'utf8' })
-  return r.status === 0 ? r.stdout.split('\n')[0].trim() : null
-}
+function which(cmd) { return runtime.command(cmd) }
 
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 30_000 })
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 30_000, windowsHide: true })
   return {
     ok: r.status === 0,
     stdout: (r.stdout || '').trim(),
@@ -63,48 +67,60 @@ function report(id, level, ok, label, fix = null, detail = '') {
 
 // 1. Python：env → 插件 venv → PATH（共享 detectPython，与 host 端一致）
 function detectPython() {
-  const p = detectPythonShared()
+  const p = detectPythonShared(profile)
   if (!p) return null
   const why = process.env.VIDEO_UNDERSTAND_PYTHON === p
     ? 'VIDEO_UNDERSTAND_PYTHON'
-    : p === VENV_PY ? '插件自带 .venv' : 'PATH'
+    : p === VENV_PY ? '插件自带 .venv' : '系统已安装'
   const r = run(p, ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'])
   return r.ok ? { python: p, version: r.stdout, why } : null
 }
 
-// --fix：先执行自动修复（建 .venv + 装核心依赖），再进入常规检查
-if (FIX_MODE) {
-  console.log('🔧 自动修复中：创建隔离环境并安装核心依赖…')
-  try {
-    const py = await ensurePythonEnv({ profile: LITE_MODE ? "lite" : "full", log: (m) => console.log(`   ${m}`) })
-    console.log(`✅ Python 环境就绪: ${py}\n`)
-  } catch (error) {
-    console.error(`❌ 自动修复失败: ${error.message}`)
-    process.exit(1)
+// System installation is opt-in, interactive, and only for genuinely missing components.
+// No shell, automatic agreement acceptance, global PATH modification, or model downloads.
+if (INSTALL_SYSTEM) {
+  const packages = []
+  if (!detectPython() && !process.env.VIDEO_UNDERSTAND_PYTHON) packages.push(['--id', 'Python.Python.3.12'])
+  const before = runtime.media()
+  if ((!before.ffmpeg || !before.ffprobe) && !process.env.VIDEO_UNDERSTAND_FFMPEG_DIR) packages.push(['--name', 'FFmpeg (Essentials Build)'])
+  for (const pkg of packages) {
+    console.log(`正在通过 Windows Package Manager 安装：${pkg[1]}（请按提示确认）`)
+    const result = spawnSync('winget.exe', ['install', ...pkg, '--exact', '--source', 'winget'], { stdio: 'inherit', timeout: 15 * 60_000, windowsHide: true })
+    if (result.status !== 0) console.error(`WinGet 未完成安装 ${pkg[1]}；可手动执行对应命令后重启 DSH。`)
   }
 }
-
-const py = detectPython()
-if (!py) {
-  report('python', CORE, false, '未找到可用的 Python',
-    IS_WIN
-      ? '安装 Python 3.10+：https://www.python.org/downloads/ （勾选 Add to PATH）'
-      : 'macOS: brew install python@3.12 · Ubuntu: sudo apt install python3 python3-venv')
-} else {
-  const [maj, min] = py.version.split('.').map(Number)
-  const ok = maj === 3 && min >= 9
-  report('python', CORE, ok, `Python ${py.version}（${py.why}）${ok ? '' : ' — 版本过低'}`,
-    ok ? null : '请使用 Python 3.9+，或设置 VIDEO_UNDERSTAND_PYTHON 指向新版解释器',
-    py.python)
+const media = runtime.media()
+let fixError = null
+let fixedPython = null
+if (FIX_MODE && media.ffmpeg && media.ffprobe) {
+  const log = (message) => (JSON_MODE ? console.error : console.log)(message)
+  log('🔧 自动修复中：创建隔离环境并安装所选依赖…')
+  try {
+    fixedPython = await ensurePythonEnv({ profile, log: (m) => log(`   ${m}`) })
+    log(`✅ Python 环境就绪: ${fixedPython}\n`)
+  } catch (error) {
+    fixError = error.message
+    console.error(`❌ 自动修复未完成: ${fixError}`)
+  }
 }
-
-// 2. ffmpeg
-const ffmpegPath = which('ffmpeg')
-report('ffmpeg', CORE, !!ffmpegPath, ffmpegPath ? `ffmpeg 可用` : 'ffmpeg 未安装（ASR/抽帧必需）',
-  IS_WIN ? 'winget install ffmpeg' : process.platform === 'darwin' ? 'brew install ffmpeg' : 'sudo apt install ffmpeg')
-
-const ffprobePath = which('ffprobe')
-report('ffprobe', CORE, !!ffprobePath, ffprobePath ? 'ffprobe 可用' : 'ffprobe 未安装', '安装包含 ffprobe 的 FFmpeg 发行版')
+const py = fixedPython ? (() => {
+  const found = runtime.probePython(fixedPython)
+  return found && { python: found.path, version: found.version, why: '修复选定解释器' }
+})() : detectPython()
+if (!py) {
+  const hint = process.env.VIDEO_UNDERSTAND_PYTHON
+    ? '检查 VIDEO_UNDERSTAND_PYTHON 指向的解释器，需 Python 3.9+'
+    : pythonInstallHint()
+  report('python', CORE, false, '未找到可用的 Python 3.9+', hint)
+} else {
+  report('python', CORE, true, `Python ${py.version}（${py.why}）`, null, py.python)
+}
+if (fixError) report('python-fix', CORE, false, 'Python 依赖修复未完成', '按错误提示排查后重试', fixError)
+const mediaHint = process.env.VIDEO_UNDERSTAND_FFMPEG_DIR
+  ? '检查 VIDEO_UNDERSTAND_FFMPEG_DIR 是否包含可运行的 ffmpeg / ffprobe'
+  : mediaInstallHint() + '；安装后重启 DSH'
+report('ffmpeg', CORE, !!media.ffmpeg, media.ffmpeg ? 'ffmpeg 可用' : '未找到可运行的 ffmpeg', media.ffmpeg ? null : mediaHint, media.ffmpeg || '')
+report('ffprobe', CORE, !!media.ffprobe, media.ffprobe ? 'ffprobe 可用' : '未找到可运行的 ffprobe', media.ffprobe ? null : mediaHint, media.ffprobe || '')
 
 // 3. yt-dlp（B站下载）
 const ytdlpPath = which('yt-dlp')
@@ -121,6 +137,11 @@ const coreMods = LITE_MODE ? [{mod:'numpy',pip:'numpy'},{mod:'xxhash',pip:'xxhas
   // scene_classifier imports pandas for its weight table; without it the encode stage
   // fails after ASR has already decoded the whole clip.
   { mod: 'pandas', pip: 'pandas' },
+  { mod: 'numpy', pip: 'numpy' },
+  { mod: 'xxhash', pip: 'xxhash' },
+  { mod: 'PIL', pip: 'Pillow' },
+  { mod: 'av', pip: 'av' },
+  { mod: 'yt_dlp', pip: 'yt-dlp' },
 ]
 const layerMods = [
   { mod: 'torch', pip: 'torch' },
@@ -134,7 +155,7 @@ if (py) {
     if (!r.ok) missingCore.push(m.pip)
   }
   report('pip-core', CORE, missingCore.length === 0,
-    missingCore.length === 0 ? (LITE_MODE ? '轻量视觉依赖齐全（NumPy / xxhash / Pillow）' : 'L0 核心依赖齐全（faster-whisper / opencv / pandas）') : `缺少核心依赖: ${missingCore.join(', ')}`,
+    missingCore.length === 0 ? (LITE_MODE ? '轻量视觉依赖齐全（NumPy / xxhash / Pillow）' : 'L0 核心依赖齐全') : `缺少核心依赖: ${missingCore.join(', ')}`,
     missingCore.length ? `${py.python} -m pip install ${missingCore.join(' ')} ${PIP_MIRROR}` : null)
 
   const missingLayer = layerMods.filter((m) => !pyImport(py.python, m.mod).ok).map((m) => m.pip)
@@ -155,12 +176,12 @@ function findApiKey() {
 }
 const keySrc = findApiKey()
 report('api-key', CORE, !!keySrc, keySrc ? `LLM API key 已配置（${keySrc}）` : '未找到 LLM API key',
-  'export DEEPSEEK_API_KEY=sk-xxxxx 或 LLM_API_KEY=sk-xxxxx；也可配置 DSH credentials')
+  IS_WIN ? '在 PowerShell 设置 DEEPSEEK_API_KEY 环境变量，或使用 DSH credentials' : 'export DEEPSEEK_API_KEY=你的密钥 或配置 DSH credentials' )
 
 // 6. 模型缓存（首次运行会下载，提示预热）
 const hfCache = process.env.HF_HOME || path.join(os.homedir(), '.cache', 'huggingface')
 const whisperCached = existsSync(hfCache) && (() => {
-  try { return execFileSync('ls', [path.join(hfCache, 'hub')], { encoding: 'utf8' }).includes('faster-whisper') } catch { return false }
+  try { return readdirSync(path.join(hfCache, 'hub')).some(name => name.includes('faster-whisper')) } catch { return false }
 })()
 report('models', OPTIONAL, whisperCached,
   whisperCached ? 'ASR 模型已缓存' : LITE_MODE ? 'ASR 模型未安装（轻量模式不需要）' : '模型未缓存 — 首次运行将自动下载（已内置 hf-mirror 国内镜像）',
