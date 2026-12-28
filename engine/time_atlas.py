@@ -65,7 +65,7 @@ def boundary_hypotheses(frame, tracks):
             if len(selected)>=2:break
     return candidates[:4]
 
-def build(p,d,out,tracking=True,cancelled=lambda:False):
+def build(p,d,out,tracking=True,cancelled=lambda:False,temporal_pixels=False):
     start=time.monotonic(); frames,rate=decode(p,d); n=len(frames)
     if cancelled():raise InterruptedError("cancelled")
     low=(frames.reshape(n,72,3,128,3,3).sum(axis=(2,4),dtype=np.uint16)//9).astype(np.uint8)
@@ -170,7 +170,7 @@ def build(p,d,out,tracking=True,cancelled=lambda:False):
         pen.text((x+8,y+183),f"region {x1/W:.2f},{y1/H:.2f} - {x2/W:.2f},{y2/H:.2f}",font=font(15),fill=(180,198,220))
     canvas.save(out,quality=83,optimize=True)
     # Source timestamps for actual bitmap evidence only, not every deduplicated sighting.
-    return {"duration_s":d,"fps":rate,"samples":n,"scenes":len(scenes),"states_total":len(states),"states_displayed":len(chosen),
+    result={"duration_s":d,"fps":rate,"samples":n,"scenes":len(scenes),"states_total":len(states),"states_displayed":len(chosen),
             "base_times":[sc["base"]/rate for sc in display_scenes],
             "crop_times":[g["rep"]/rate for g in chosen],"state_sample_times":[i/rate for g in chosen for i in g["indices"]],
             "tracks":len(tracks),"bytes":Path(out).stat().st_size,"elapsed_s":time.monotonic()-start,
@@ -178,3 +178,15 @@ def build(p,d,out,tracking=True,cancelled=lambda:False):
                     "tracks":tracks[:28],"boundary_hypotheses":boundaries,"fps":rate,"samples":n},
             "shown_regions":[{"t":round(g["rep"]/rate,3),"roi":[g["box"][0]/W,g["box"][1]/H,g["box"][2]/W,g["box"][3]/H],
                     "runs_shown":intervals(g["indices"],rate)[:2]} for g in chosen]}
+
+    # Private pixel thumbnails of precisely the displayed samples. Never send
+    # these extra images, approximate run endpoints, or the entire scan to an API.
+    # Only retain pixels within the crop actually shown to the vision model.
+    if temporal_pixels:
+        def state(i,box,scene):
+            x1,y1,x2,y2=box
+            return (tuple(v/z for v,z in zip(box,(W,H,W,H))),
+                    low[i,y1//3:y2//3,x1//3:x2//3].copy(),scene)
+        result["temporal_base_pixels"]=[state(sc["base"],(0,0,W,H),scenes.index(sc)) for sc in display_scenes]
+        result["temporal_crop_pixels"]=[state(g["rep"],g["box"],g["scene"]) for g in chosen]
+    return result

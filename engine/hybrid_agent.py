@@ -6,6 +6,7 @@ frame differences; all visual claims need actual uploaded frame references.
 """
 import base64
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import shutil
@@ -105,7 +106,7 @@ class HybridAgent(EvidenceAgent):
             index["motion_track_candidates"]={"note":"Local motion fragments, not confirmed unique identities or counts.", "tracks":tracks}
         return index
 
-    def make_frames(self,times,detail,crops=None):
+    def make_frames(self,times,detail,crops=None,exact_pts=False):
         content, rows = [], []
         wanted=[(t,detail,None) for t in self.normalize_times(times) if (t,detail) not in self.sent]
         for t,r in (crops or [])[:4]:
@@ -118,27 +119,35 @@ class HybridAgent(EvidenceAgent):
         def extract(job):
             t,d,region=job
             fp=self.frame_dir/f"{t:.1f}_{d}.jpg"
-            if not fp.is_file():
+            actual=t
+            if exact_pts or not fp.is_file():
                 edge=512 if d=="low" else 1800
                 vf=f"scale=min(iw\\,{edge}):min(ih\\,{edge}):force_original_aspect_ratio=decrease:force_divisible_by=2"
                 if region is not None:
                     x1,y1,x2,y2=region
                     vf=f"crop=trunc(iw*{x2-x1:.6f}/2)*2:trunc(ih*{y2-y1:.6f}/2)*2:trunc(iw*{x1:.6f}/2)*2:trunc(ih*{y1:.6f}/2)*2,"+vf
                 try:
-                    subprocess.run(["ffmpeg","-y","-v","error","-threads","1","-ss",str(t),"-i",str(self.ctx.local_video_path),
-                        "-frames:v","1","-vf",vf,
-                       "-filter_threads","1","-threads","1","-q:v","3",str(fp)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20,check=True)
-                except (OSError,subprocess.SubprocessError):return job,None
-            return job,fp if fp.is_file() and 0<fp.stat().st_size<=2*1024*1024 else None
+                    flags=["-v","info","-copyts","-start_at_zero"] if exact_pts else ["-v","error"]
+                    proc=subprocess.run(["ffmpeg","-y",*flags,"-threads","1","-ss",str(t),"-i",str(self.ctx.local_video_path),
+                        "-frames:v","1","-vf",vf+(",showinfo" if exact_pts else ""),
+                       "-filter_threads","1","-threads","1","-q:v","3",str(fp)],stdout=subprocess.DEVNULL,
+                       stderr=subprocess.PIPE if exact_pts else subprocess.DEVNULL,timeout=20,check=True)
+                    if exact_pts:
+                        m=re.search(rb"\bn:\s*0\s+pts:\s*-?\d+\s+pts_time:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)",proc.stderr)
+                        if not m:return job,None,None
+                        actual=float(m.group(1))
+                        if not math.isfinite(actual) or not 0<=actual<self.duration:return job,None,None
+                except (OSError,subprocess.SubprocessError):return job,None,None
+            return job,fp if fp.is_file() and 0<fp.stat().st_size<=2*1024*1024 else None,actual
         with ThreadPoolExecutor(max_workers=4) as pool:
             extracted=list(pool.map(extract,wanted))
-        for (t,d,region),fp in extracted:
+        for (t,d,region),fp,actual in extracted:
             if self.ctx.is_cancelled():raise BudgetStop("处理已取消")
             if fp is None:continue
             label=f"Crop region {region}, not full frame." if region else "Full sampled image."
-            row=self.item("visual_l2" if d!="low" else "visual_l1",t,t,label)
+            row=self.item("visual_l2" if d!="low" else "visual_l1",actual,actual,label)
             rows.append((row,(t,d)))
-            content.extend([{"type":"text","text":f"Frame evidence_id={row['id']} timestamp={t:.1f}s {label}"},
+            content.extend([{"type":"text","text":f"Frame evidence_id={row['id']} timestamp={actual:.3f}s {label}" if exact_pts else f"Frame evidence_id={row['id']} timestamp={t:.1f}s {label}"},
                             {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"+base64.b64encode(fp.read_bytes()).decode(),"detail":"high" if d=="crop" else d}}])
         return content,rows
 
@@ -355,6 +364,13 @@ def run_hybrid(ctx,layer=None):
     try:
         from .atlas_agent import AtlasAgent, eligible
         agent=AtlasAgent if eligible(ctx) else HybridAgent
+        # Keep optional lightweight image dependencies lazy for legacy routes.
+        d=ctx.video_metadata.get("duration_s",0)
+        if agent is HybridAgent and ctx.hybrid and ctx.privacy_mode=="remote_visual" and type(d) in (int,float) and d>180:
+            try:
+                from .segmented_atlas import SegmentedAtlasAgent, eligible_long
+                if eligible_long(ctx):agent=SegmentedAtlasAgent
+            except ImportError:pass
         return agent(ctx,layer).run()
     except ValueError as e:
         ctx.add_error(ErrorCode.INVALID_REQUEST.value,str(e),stage="hybrid")

@@ -73,6 +73,10 @@ class Answer:
     answer_status: AnswerStatus
     confidence: Optional[float] = None
     evidence: List[Evidence] = field(default_factory=list)
+    evidence_quality: Optional[str] = None
+    evidence_reason: Optional[str] = None
+    evidence_note: Optional[str] = None
+    evidence_interval_s: Optional[List[float]] = None
 
 
 @dataclass
@@ -254,6 +258,12 @@ def validate_result(result: Dict) -> List[str]:
                     elif answer["answer_status"] not in [s.value for s in AnswerStatus]:
                         errors.append(f"answers[{i}] answer_status 无效: {answer['answer_status']}")
                     
+                    if "evidence_quality" in answer:
+                        expected={"answered":"supported","partially_answered":"partial","insufficient_evidence":"insufficient"}
+                        if expected.get(answer.get("answer_status") if isinstance(answer.get("answer_status"),str) else None)!=answer["evidence_quality"]:
+                            errors.append(f"answers[{i}] evidence_quality 与 answer_status 不一致")
+                        if not isinstance(answer.get("evidence_note"),str) or not answer["evidence_note"]:
+                            errors.append(f"answers[{i}] evidence_note 缺失")
                     # 检查 confidence
                     if "confidence" in answer:
                         conf = answer["confidence"]
@@ -374,6 +384,8 @@ def result_to_dict(result: VideoUnderstandResult) -> Dict:
                     for e in a.evidence
                 ],
                 "answer_status": a.answer_status.value,
+                **({"evidence_quality":a.evidence_quality,"evidence_reason":a.evidence_reason,"evidence_note":a.evidence_note} if a.evidence_quality is not None else {}),
+                **({"evidence_interval_s":a.evidence_interval_s} if a.evidence_interval_s is not None else {}),
             }
             for a in result.answers
         ],
