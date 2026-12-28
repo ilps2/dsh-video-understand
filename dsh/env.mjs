@@ -12,6 +12,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runtime, pythonInstallHint } from './runtime.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.join(__dirname, '..')
@@ -36,13 +37,9 @@ function profileConfig(profile) {
 const PIP_MIRROR = 'https://pypi.tuna.tsinghua.edu.cn/simple'
 const INSTALL_TIMEOUT_MS = 15 * 60_000
 
-function which(cmd) {
-  const r = spawnSync(IS_WIN ? 'where' : 'which', [cmd], { encoding: 'utf8' })
-  return r.status === 0 ? r.stdout.split('\n')[0].trim() : null
-}
-
 /** 在指定 Python 中校验核心依赖是否可导入 */
 export function hasCoreDeps(python, profile = 'full') {
+  if (!python) return false
   const { mods } = profileConfig(profile)
   const r = spawnSync(python, ['-c', mods.map((m) => `import ${m}`).join('; ')], {
     encoding: 'utf8',
@@ -51,31 +48,46 @@ export function hasCoreDeps(python, profile = 'full') {
   return r.status === 0
 }
 
-/** 仅检测（不安装）：env → .venv → PATH。返回 python 路径或 null。 */
-export function detectPython() {
-  if (process.env.VIDEO_UNDERSTAND_PYTHON) return process.env.VIDEO_UNDERSTAND_PYTHON
-  if (existsSync(VENV_PY)) return VENV_PY
-  return IS_WIN ? 'python' : 'python3'
+/** 仅检测；验证解释器版本且忽略无效 Windows Store aliases。 */
+function validPythons() {
+  return [...new Set(runtime.pythonCandidates().map(p => runtime.probePython(p)?.path).filter(Boolean))]
+}
+export function detectPython(profile = 'full') {
+  const override = process.env.VIDEO_UNDERSTAND_PYTHON
+  if (override) return runtime.probePython(override)?.path || null
+  const local = existsSync(VENV_PY) ? runtime.probePython(VENV_PY)?.path : null
+  if (local && hasCoreDeps(local, profile)) return local
+  const candidates = validPythons()
+  return candidates.find(p => hasCoreDeps(p, profile)) || local || candidates[0] || null
 }
 
 function runStreamed(cmd, args, log) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    const proc = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
     let tail = ''
     proc.stderr.on('data', (d) => {
       tail = (tail + d).slice(-2000)
       log?.(d.toString().trimEnd())
     })
-    proc.on('error', reject)
-    proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} exited ${code}: ${tail.slice(-300)}`))))
+    const timer = setTimeout(() => {
+      proc.kill()
+      reject(new Error('依赖安装超时，请检查网络后重试'))
+    }, INSTALL_TIMEOUT_MS)
+    proc.on('error', (error) => { clearTimeout(timer); reject(error) })
+    proc.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(`${cmd} exited ${code}: ${tail.slice(-300)}`)) })
   })
 }
 
-async function installWithUv(uv, log, requirements) {
+async function installWithUv(uv, log, requirements, basePython) {
   log?.('使用 uv 创建隔离环境（通常 <1 分钟）…')
-  if (!existsSync(VENV_PY)) await runStreamed(uv, ['venv', path.join(PLUGIN_ROOT, '.venv')], log)
+  if (!existsSync(VENV_PY)) await runStreamed(uv, ['venv', '--python', basePython || '3.12', path.join(PLUGIN_ROOT, '.venv')], log)
   // uv pip 走默认源已很快；保留镜像参数以降低国内失败率
-  await runStreamed(uv, ['pip', 'install', '--python', VENV_PY, '-r', requirements, '--index-url', PIP_MIRROR], log)
+  try {
+    await runStreamed(uv, ['pip', 'install', '--python', VENV_PY, '-r', requirements, '--index-url', PIP_MIRROR], log)
+  } catch {
+    log?.('清华镜像安装失败，回退 PyPI 官方源…')
+    await runStreamed(uv, ['pip', 'install', '--python', VENV_PY, '-r', requirements], log)
+  }
 }
 
 async function installWithVenv(basePython, log, requirements) {
@@ -104,7 +116,9 @@ export function ensurePythonEnv(opts = {}) {
 
     // 1. 显式指定：尊重但不代装
     if (process.env.VIDEO_UNDERSTAND_PYTHON) {
-      const py = process.env.VIDEO_UNDERSTAND_PYTHON
+      const configured = process.env.VIDEO_UNDERSTAND_PYTHON
+      const py = runtime.probePython(configured)?.path
+      if (!py) throw new Error('VIDEO_UNDERSTAND_PYTHON 指向无效解释器，需 Python 3.9+')
       if (!hasCoreDeps(py, profile)) {
         throw new Error(
           `VIDEO_UNDERSTAND_PYTHON (${py}) 缺少核心依赖，请执行: ${py} -m pip install -r "${requirements}"`,
@@ -113,25 +127,27 @@ export function ensurePythonEnv(opts = {}) {
       return py
     }
 
-    // 2. .venv 已就绪
-    if (existsSync(VENV_PY) && hasCoreDeps(VENV_PY, profile)) return VENV_PY
+    // 2. 已有环境；若 Python 已安装但未进 DSH PATH，仍可通过注册路径找到。
+    if (existsSync(VENV_PY)) {
+      if (!runtime.probePython(VENV_PY)) throw new Error('插件 .venv 已损坏或 Python 版本过低；请先退出 DSH，将插件内 .venv 重命名备份后重试')
+      if (hasCoreDeps(VENV_PY, profile)) return VENV_PY
+    }
+    const candidates = validPythons()
+    if (!existsSync(VENV_PY)) {
+      const existing = candidates.find(p => hasCoreDeps(p, profile))
+      if (existing) return existing
+    }
 
-    const existing = which(IS_WIN ? "python" : "python3")
-    if (existing && hasCoreDeps(existing, profile)) return existing
-
-    // 3. 懒安装
-    log?.('首次使用，正在自动安装 Python 依赖（仅一次，装完即忘）…')
-    const uv = which('uv')
+    // 3. 仅懒安装隔离环境中的依赖；缺少系统程序时给出对应平台指引。
+    log?.('首次使用，正在自动安装 Python 依赖（仅一次）…')
+    const base = candidates[0]
+    const uv = runtime.command('uv')
     if (uv) {
-      await installWithUv(uv, log, requirements)
-    } else {
-      const base = which(IS_WIN ? 'python' : 'python3')
-      if (!base) {
-        throw new Error(
-          '未找到 Python。请先安装（macOS: brew install python@3.12 · Ubuntu: sudo apt install python3 python3-venv · Windows: python.org），或安装 uv: curl -LsSf https://astral.sh/uv/install.sh | sh',
-        )
-      }
+      await installWithUv(uv, log, requirements, base)
+    } else if (base || existsSync(VENV_PY)) {
       await installWithVenv(base, log, requirements)
+    } else {
+      throw new Error(`未找到可用的 Python 3.9+。请先运行：${pythonInstallHint()}；安装后重启 DSH。Windows 可用 npx dsh-video-understand doctor --lite --fix --install-system-deps`)
     }
 
     if (!hasCoreDeps(VENV_PY, profile)) {

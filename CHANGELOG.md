@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 (2026-12-28)
+- fix(runtime): validate Python 3.9+, skip Windows Store aliases, recover registered Windows interpreters and common WinGet/Homebrew paths; probe both media binaries at DSH tool execution and supply repaired subprocess PATH without modifying system settings.
+- fix(doctor): distinguish missing system executables from Python libraries; add explicit Windows `--fix --install-system-deps` via interactive WinGet, report failing checks even when dependency repair fails, keep lite mode model-free, and test Windows-style stale PATH and actual host-to-Python invocation offline.
+- test: Windows and Linux each passed 188 tests, including offline DSH host-to-Python media preflight; Node registration and isolated lite CI passed. [PR validation](https://github.com/ilps2/dsh-video-understand/actions/runs/52218221761). No change to video evidence/answer algorithms or model evaluation costs.
+
 ## 0.6.1 (2026-12-28)
 - feat(segmented-atlas): bounded two-stage, question-guided visual fact/OCR retrieval for eligible landscape videos >180s and ≤1800s. Select diverse representative states per segment and locate via compact overview images, then verify original frames at decoded source PTS. Overview images are locators, not answer evidence. No model weights or entire video/audio uploads; unsupported modes retain the established Hybrid fallback.
 - fix(atlas): verify actual before/after temporal observations, compare shared visible source pixels, preserve valid candidates for bounded review, and use decoded source PTS rather than requested seek timestamps.
