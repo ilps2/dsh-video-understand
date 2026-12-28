@@ -5,7 +5,16 @@
 
 低成本视频理解插件：给 dsh agent 注册 `video_understand` 工具——B站链接 / BV 号 / 本地视频 → AVIS 本地视觉索引与时空压缩图 → 图片模型问答。轻量 Hybrid 路径仅需 FFmpeg / FFprobe + NumPy / xxhash / Pillow（URL 下载另需 yt-dlp），无需安装视觉或语音模型权重。旧 ASR、完整语义层（CLIP / YOLO）保留为按需扩展。
 
-## 0.6.1 版本速览
+## 0.6.2 版本速览（环境兼容修复）
+
+- Windows 自动定位已安装的 Python、FFmpeg 和 FFprobe，即使 DSH Desktop 的 PATH 尚未刷新；支持 Python Launcher、WinGet 常见安装目录，macOS Homebrew 路径。
+- 实际验证媒体工具能启动，在运行引擎和付费模型请求之前提示缺失项；只修正插件子进程 PATH，不更改系统 PATH。
+- Windows 缺少系统组件时，可显式执行 `npx dsh-video-understand doctor --lite --fix --install-system-deps`。通过 WinGet 按提示确认安装，普通调用不会静默安装系统程序。
+- Windows/Linux 跨平台各 188 项离线测试通过（[修复验证](https://github.com/ilps2/dsh-video-understand/actions/runs/52218221761)），DSH 工具注册和轻量环境测试通过。识别算法未变，本次没有新增付费模型精度测试，未对个人 Windows 实机的 WinGet 安装流程作保证。
+
+[0.6.2 发布说明](https://github.com/ilps2/dsh-video-understand/releases/tag/v0.6.2) · [npm](https://www.npmjs.com/package/dsh-video-understand)
+
+## 0.6.1 已验证的 AVIS 能力
 
 - **174 KB npm 压缩包**，内含 AVIS 引擎，不含模型权重。
 - 短视频使用单张 Time Atlas 时空压缩图，长视频（符合条件的 3–30 分钟横屏视频）采用分段总览定位及原始高清帧核验。
@@ -28,9 +37,9 @@ dsh plugin --profile desktop add dsh-video-understand
 npm install dsh-video-understand
 ```
 
-也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.1`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
+也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.2`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
 
-**运行要求**：Python 3.9+、FFmpeg / FFprobe（插件会额外检测 Windows 常见安装位置及 Python Launcher、macOS Homebrew；无法找到时按下文安装）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.1 已通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
+**运行要求**：Python 3.9+、FFmpeg / FFprobe（插件会额外检测 Windows 常见安装位置及 Python Launcher、macOS Homebrew；无法找到时按下文安装）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.2 通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
 
 ### 环境自检
 
