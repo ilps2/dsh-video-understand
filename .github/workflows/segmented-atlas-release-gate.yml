@@ -1,0 +1,66 @@
+name: AVIS release gate - segmented Atlas
+on:
+  push:
+    branches: [benchmark/segmented-atlas-release-gate]
+    paths: ['.github/workflows/segmented-atlas-release-gate.yml', '.github/segmented-release-gate-request.txt']
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dd599877bc527d103260e12ed63fb8a1ec5348b3
+          path: published
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 94a968a858cf197c329e8c524f405404941ed5a5
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Lightweight runtime and offline tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m pip install -r candidate/engine/requirements-lite.txt pytest
+          (cd candidate && python -m pytest -q test/test_atlas_agent.py test/test_hybrid_agent.py test/test_event_index.py test/test_schema.py test/test_segmented_atlas.py && node test/tools.test.mjs)
+          (cd experiments/dynamic_video_bench && python -m unittest -q test_benchmark.py)
+          python -c "import importlib.util as u; assert all(u.find_spec(x) is None for x in ('cv2','faster_whisper','torch','transformers','ultralytics','av','pandas','yt_dlp'))"
+      - name: Generate new 50 clips and validate frozen checkouts (no API)
+        run: |
+          mkdir -p "$RUNNER_TEMP/dvb02-results"
+          python experiments/dynamic_video_bench/generate.py --out "$RUNNER_TEMP/dvb02" --workers 4
+          python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate --old-sha dd599877bc527d103260e12ed63fb8a1ec5348b3 --new-sha 94a968a858cf197c329e8c524f405404941ed5a5 --preflight
+      - name: Explicitly authorized A/B, total conservative peak CNY 0.90
+        if: contains(github.event.head_commit.message, '[approved-run-segmented-gate]') && hashFiles('.github/segmented-release-gate-request.txt') != ''
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: python experiments/dynamic_video_bench/compare.py --dataset "$RUNNER_TEMP/dvb02" --out "$RUNNER_TEMP/dvb02-results" --old-root published --new-root candidate --old-sha dd599877bc527d103260e12ed63fb8a1ec5348b3 --new-sha 94a968a858cf197c329e8c524f405404941ed5a5 --run --budget-cny 0.9
+      - name: Validate completed paid run
+        if: contains(github.event.head_commit.message, '[approved-run-segmented-gate]') && hashFiles('.github/segmented-release-gate-request.txt') != ''
+        run: |
+          python - <<'PY'
+          import os,json
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"dvb02-results"/"results.json"
+          a=json.loads(p.read_text())
+          assert not a["stopped"] and all(r["summary"]["completed_clips"]==50 and r["summary"]["missing"]==0 for r in a["reports"].values())
+          assert a["conservative_spend_cny"]<=0.9+1e-8
+          print("Both modes completed, conservative peak CNY:",a["conservative_spend_cny"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: segmented-atlas-release-gate-results
+          path: ${{ runner.temp }}/dvb02-results/results.json
+          retention-days: 3
+          if-no-files-found: ignore
