@@ -5,27 +5,47 @@
 
 低成本视频理解插件：给 dsh agent 注册 `video_understand` 工具——B站链接 / BV 号 / 本地视频 → AVIS 本地视觉索引与时空压缩图 → 图片模型问答。轻量 Hybrid 路径仅需 FFmpeg / FFprobe + NumPy / xxhash / Pillow（URL 下载另需 yt-dlp），无需安装视觉或语音模型权重。旧 ASR、完整语义层（CLIP / YOLO）保留为按需扩展。
 
+## 0.6.1 版本速览
+
+- **174 KB npm 压缩包**，内含 AVIS 引擎，不含模型权重。
+- 短视频使用单张 Time Atlas 时空压缩图，长视频（符合条件的 3–30 分钟横屏视频）采用分段总览定位及原始高清帧核验。
+- 50 段新随机视频 / 92 道视觉题：严格正确率 **79.3% → 91.3%**。
+- 一段独立 12 分 05 秒真实旅行视频的 10 道定向检索题：正确数 5 → 10，峰时费用估算 ¥0.0973 → ¥0.0330（下降约 66%）。小样本结果，不代表所有视频或所有题型。
+- 默认轻量 Hybrid 不启动 ASR、CLIP 或 YOLO；明确允许远程视觉后才向配置的模型服务发送所选图像，不传完整视频或原始音频。
+
+[完整发布说明](https://github.com/ilps2/dsh-video-understand/releases/tag/v0.6.1) · [盲测记录](https://github.com/ilps2/dsh-video-understand/actions/runs/52208172621) · [npm](https://www.npmjs.com/package/dsh-video-understand)
+
 ## 安装
 
-```bash
-# npm 安装
-npm install dsh-video-understand
+在对应 DSH 环境的终端安装：
 
-# 或 dsh plugin add dsh-video-understand
+```bash
+# DSH Web profile
+dsh plugin --profile web add dsh-video-understand
+# DSH Desktop profile（Windows/macOS，使用 Desktop 自带 CLI）
+dsh plugin --profile desktop add dsh-video-understand
+# 普通 npm 安装（不代替 DSH 插件注册）
+npm install dsh-video-understand
 ```
 
-**装完即用**：首次调用 `video_understand` 时自动创建插件本地隔离环境（`.venv`）并安装核心依赖（优先 `uv`，回退 `venv`+pip 清华镜像）——无需手动执行任何命令，不污染系统 Python。
+也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.1`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
 
-**引擎已内含**，无需额外克隆外部仓库。
+**运行要求**：Python 3.9+、FFmpeg / FFprobe（Windows 请确保命令可在 PATH 中找到）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.1 已通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
 
 ### 环境自检
 
 ```bash
-npx dsh-video-understand doctor        # 逐项检测 + 给出修复命令
-npx dsh-video-understand doctor --fix  # 一键自动修复（建环境 + 装依赖）
+npx dsh-video-understand doctor --lite        # 轻量依赖自检
+npx dsh-video-understand doctor --lite --fix  # 一键安装轻量依赖
 ```
 
-前置条件仅两个：`ffmpeg`（macOS `brew install ffmpeg` / Ubuntu `sudo apt install ffmpeg`）和一个 LLM API key（见下表）。语义层依赖（torch/CLIP/YOLO，约 2GB）为可选，仅建完整语义层时再装：`pip install -r engine/requirements-layer.txt`。
+语音转写和完整语义层（torch/CLIP/YOLO 等）为按需扩展，不是轻量 Hybrid 的前置条件。
+
+### DSH 社区插件市场
+
+分类：工具与能力（视频理解与视觉检索）。[DSH Plugin Hub 收录页](https://dsh-plugin.org/plugins/ilps2/dsh-video-understand)。
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
 ## ⚠️ 数据流披露
 
@@ -180,7 +200,7 @@ dsh-video-understand/
 
 ## 设计背景
 
-本插件的核心目标是**低成本视频理解**：用信息层代替逐帧像素喂 LLM，单视频 LLM 调用仅需几千 token（具体成本取决于所选模型定价，见上）。
+本插件的核心目标是**低成本视频理解**：用本地索引和时空压缩图代替无差别逐帧上传，减少图片模型调用的证据量；实际 token 和成本取决于视频、问题、路由与模型定价。
 
 - **LLM 选型**：最初选用 DeepSeek v4 Flash 因其性价比最优；近期调价后已迁移至 MiMo，持续追踪成本效益比
 - **视觉级（L1/L2）**：DeepSeek Flash 1214 支持图片输入，可与 MiMo 作为可选视觉服务；仍通过 AVIS 本地定位来减少上传帧
