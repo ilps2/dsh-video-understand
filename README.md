@@ -5,6 +5,27 @@
 
 低成本视频理解插件：给 dsh agent 注册 `video_understand` 工具——B站链接 / BV 号 / 本地视频 → AVIS 本地视觉索引与时空压缩图 → 图片模型问答。轻量 Hybrid 路径仅需 FFmpeg / FFprobe + NumPy / xxhash / Pillow（URL 下载另需 yt-dlp），无需安装视觉或语音模型权重。旧 ASR、完整语义层（CLIP / YOLO）保留为按需扩展。
 
+## 0.6.3：在使用前测评模型（DynamicVideoBench）
+
+内置公开、可重复生成的动态反猜题测试。固定六项能力和题型，随机化具体答案；每批私有 seed，25 对反事实视频、50 段程序化视频、92 道视觉题。可选生成 8 道音频题（视觉测评不计音频题）。快速版保留每类一个完整反事实对（12 段 / 22 道视觉题 / 6 对）。不包含预生成视频、私有标准答案或模型权重。
+
+在任意工作目录使用 npm CLI（也适用于 Windows PowerShell）：
+
+```bash
+# 缺少轻量 Python 依赖时显式安装；已有依赖可跳过
+npx dsh-video-understand doctor --lite --fix
+# 免费生成一批新视频与私有评分数据（默认 50 段；--quick 为 12 段）
+npx dsh-video-understand benchmark generate --out ./dvb --quick
+# 免费核验文件哈希、题数和无视频先验，不调用模型
+npx dsh-video-understand benchmark test --dataset ./dvb
+# 已在终端配置 DEEPSEEK_API_KEY 后，显式批准预计峰时预算 ¥0.5：
+npx dsh-video-understand benchmark test --dataset ./dvb --out ./model-report --run --budget-cny 0.5
+```
+
+每次用新的生成目录，重复测试不同模型请保留同一数据集、使用不同报告目录。报告 `results.json` 包含严格/含暂定正确率、反事实配对、分类得分、弃答、无视频先验、实际模型可见时间点与引用覆盖、耗时、图片数、token、估算费用及每个正确答案成本。计分只在本地读取 `private/`；不要上传它。费用是估算而非服务商账单硬限额，缺少用量即停止，不自动重试。
+
+默认使用生产路径支持的官方 DeepSeek Flash；也可使用独立实验适配器测试其他支持 OpenAI Chat Completions 图片输入的模型（需显式指定 HTTPS 端点、模型、峰时价格和独立 `AVIS_BENCHMARK_API_KEY`，不复用 DSH/DeepSeek 密钥）。实验结果不代表普通 DSH 插件已支持该模型，也不代表真实视频通用表现。详见 [评测说明与跨模型测试](experiments/dynamic_video_bench/README.md)。
+
 ## 0.6.2 版本速览（环境兼容修复）
 
 - Windows 自动定位已安装的 Python、FFmpeg 和 FFprobe，即使 DSH Desktop 的 PATH 尚未刷新；支持 Python Launcher、WinGet 常见安装目录，macOS Homebrew 路径。
@@ -20,7 +41,7 @@
 - 短视频使用单张 Time Atlas 时空压缩图，长视频（符合条件的 3–30 分钟横屏视频）采用分段总览定位及原始高清帧核验。
 - 50 段新随机视频 / 92 道视觉题：严格正确率 **79.3% → 91.3%**。
 - 一段独立 12 分 05 秒真实旅行视频的 10 道定向检索题：正确数 5 → 10，峰时费用估算 ¥0.0973 → ¥0.0330（下降约 66%）。小样本结果，不代表所有视频或所有题型。
-- 默认轻量 Hybrid 不启动 ASR、CLIP 或 YOLO；明确允许远程视觉后才向配置的模型服务发送所选图像，不传完整视频或原始音频。
+- 显式启用轻量 Hybrid 后默认不启动 ASR、CLIP 或 YOLO；明确允许远程视觉后才向配置的模型服务发送所选图像，不传完整视频或原始音频。
 
 [完整发布说明](https://github.com/ilps2/dsh-video-understand/releases/tag/v0.6.1) · [盲测记录](https://github.com/ilps2/dsh-video-understand/actions/runs/52208172621) · [npm](https://www.npmjs.com/package/dsh-video-understand)
 
@@ -37,7 +58,7 @@ dsh plugin --profile desktop add dsh-video-understand
 npm install dsh-video-understand
 ```
 
-也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.2`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
+也可在 DSH Desktop 的插件页添加 npm 包 `dsh-video-understand` 并启用。指定版本时使用 `dsh-video-understand@0.6.3`。参考 [DSH 官方插件索引文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/plugin-market.zh.md)。
 
 **运行要求**：Python 3.9+、FFmpeg / FFprobe（插件会额外检测 Windows 常见安装位置及 Python Launcher、macOS Homebrew；无法找到时按下文安装）和配置好的图片模型 API key。macOS 可使用 `brew install ffmpeg`，Ubuntu 可使用 `sudo apt install ffmpeg`。插件按运行模式自动创建隔离环境（`.venv`，优先 `uv`，回退 `venv` + pip），安装相应依赖，不污染系统 Python。0.6.2 通过 Linux/Windows CI 及 DSH 工具注册测试；未声明所有 DSH Desktop/其他版本均经过完整实机验证。
 

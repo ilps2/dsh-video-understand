@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.3 (2027-01-03)
+- feat(benchmark): bundle DynamicVideoBench v0.2 generator, scorer, no-video prior and release comparison with optional npm CLI. Full 50 clips/92 visual questions/25 pairs or quick 12/22/6; fresh private seeds, hash verification and visual-only generation without flite. No media or private answers in package.
+- feat(benchmark): opt-in model evaluation with estimated peak budget, strict/tentative scoring, pair/category metrics, latency, tokens and per-correct-answer cost; default official DeepSeek Flash, separately configured experimental OpenAI-compatible benchmark adapter (not new DSH runtime support). No model API calls by default.
+- fix(benchmark): distinguish actual model-visible timestamps from approximate state labels; match distinct observations to required event groups, support alternative occurrences, mark unavailable provenance unknown; citation coverage is not semantic proof.
+- test: integrate offline benchmark unit, real quick generation and npm file checks into existing Linux/Windows CI. No change to production visual algorithm or new paid accuracy claim.
+
 ## 0.6.2 (2026-12-28)
 - fix(runtime): validate Python 3.9+, skip Windows Store aliases, recover registered Windows interpreters and common WinGet/Homebrew paths; probe both media binaries at DSH tool execution and supply repaired subprocess PATH without modifying system settings.
 - fix(doctor): distinguish missing system executables from Python libraries; add explicit Windows `--fix --install-system-deps` via interactive WinGet, report failing checks even when dependency repair fails, keep lite mode model-free, and test Windows-style stale PATH and actual host-to-Python invocation offline.

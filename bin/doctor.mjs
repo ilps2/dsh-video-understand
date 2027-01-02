@@ -17,6 +17,11 @@ import { fileURLToPath } from 'node:url'
 import { detectPython as detectPythonShared, ensurePythonEnv, VENV_PY } from '../dsh/env.mjs'
 import { runtime, pythonInstallHint, mediaInstallHint } from '../dsh/runtime.mjs'
 
+if (process.argv[2] === 'benchmark') {
+  await import('./benchmark.mjs')
+  process.exit(0)
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.join(__dirname, '..')
 const IS_WIN = process.platform === 'win32'
