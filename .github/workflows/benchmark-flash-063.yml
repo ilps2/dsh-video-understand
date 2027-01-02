@@ -1,0 +1,76 @@
+name: AVIS 0.6.3 DeepSeek Flash one-shot benchmark
+on:
+  push:
+    branches:
+      - 'bench/flash-063-20270103-blind'
+    paths:
+      - '.github/workflows/benchmark-flash-063.yml'
+permissions:
+  contents: read
+concurrency:
+  group: flash-063-20270103-one-shot
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 49089da10201af5e9934ca60d46083b2d1b06bff
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install lightweight dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install -r engine/requirements-lite.txt
+          test "$(git rev-parse HEAD)" = "49089da10201af5e9934ca60d46083b2d1b06bff"
+      - name: Generate fresh blind dataset and validate
+        run: |
+          python experiments/dynamic_video_bench/generate.py --out "${RUNNER_TEMP}/dvb" --visual-only --workers 4
+          python experiments/dynamic_video_bench/benchmark.py --dataset "${RUNNER_TEMP}/dvb" > "${RUNNER_TEMP}/preflight.json"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          path=Path(os.environ["RUNNER_TEMP"])/"preflight.json"
+          d=json.loads(path.read_text())
+          assert (d["clips"],d["visual_questions"],d["decoded_verification"],d["visual_only"],d["paid_calls"])==(50,92,True,True,0)
+          print("Dataset:",d["dataset_hash"],"No-video prior:",d["offline_question_only_prior"]["correct"],"/92", "pairs:",d["offline_question_only_prior"]["paired_primary"])
+          PY
+      - name: Benchmark official DeepSeek Flash (approved CNY 1 peak estimate)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_AVIS_BENCHMARK_060 }}
+        run: |
+          test -n "$DEEPSEEK_API_KEY"
+          python experiments/dynamic_video_bench/benchmark.py --dataset "${RUNNER_TEMP}/dvb" --out "${RUNNER_TEMP}/flash-report" --run --budget-cny 1
+      - name: Publish non-sensitive aggregate and detailed score report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flash-063-evaluation-report
+          path: |
+            ${{ runner.temp }}/preflight.json
+            ${{ runner.temp }}/flash-report/results.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Score summary
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"flash-report/results.json"
+          if not p.exists():
+              print("No model score report produced; inspect earlier steps.")
+              raise SystemExit(0)
+          r=json.loads(p.read_text())
+          keys=("model","complete","stopped","completed_clips","visual_questions","dataset_hash","strict","inclusive","answer_breakdown","request_ledger","wall_s","mean_end_to_end_s","p95_end_to_end_s","images_sent","conservative_spend_cny","unknown_reserved_cny","peak_cny_per_strict_correct")
+          result={k:r.get(k) for k in keys}
+          summary=json.dumps(result,ensure_ascii=False,indent=2)
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+              f.write("## DeepSeek Flash 0.6.3\n\n```json\n"+summary+"\n```\n")
+          PY
