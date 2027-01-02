@@ -165,7 +165,7 @@ def test_temporal_policy_and_timestamp_matching():
     assert validate_boundary({"boundary_s":[63.3,63.5]},[pool[0],e(63.5,"Atlas approximate matching sampled state")],100,6,"63.5","onset") is None
     assert validate_boundary({"boundary_s":[None,0]},[e(0)],100,6,"0","onset")==[e(0)]
     plan=review_plan({"fps":6,"shown_regions":[{"t":63.8,"runs_shown":[(63.5,64.0)]}]},[1],[{"question":"At what second does the card first appear?"}],{1:{"answer":"63.8"}},{1:{"evidence":[]}},100,[],3)
-    assert plan==[63.3,63.5,63.7]
+    assert plan==[63.4,63.5,63.6]
 
 def test_unrelated_temporal_observations_mark_partial(tmp_path):
     c=ctx(tmp_path,["Which color appeared first?"],max_rounds=1)
@@ -337,3 +337,56 @@ def test_disjoint_states_require_shared_earlier_same_scene_real_base():
     assert temporal_observations({},[a,b],[a,b,later],5,pixels,"order","red")==([],None)
     pixels["z"]=((0,0,1,1),black,1)
     assert temporal_observations({},[a,b],[a,b,z],5,pixels,"order","red")==([],None)
+
+def test_precise_boundary_seek_uses_tight_neighbor_pair_and_no_more_frames():
+    from engine.atlas_evidence import review_plan, validate_boundary
+    q="At what second does the target first appear?"
+    # First visible scan sample lands between two tenth-second grid points.
+    # The old plan rounded outward to [63.1,63.4], too wide for its own
+    # .25s validation gate even though both images show the transition.
+    meta={"fps":6,"shown_regions":[{"t":63.333,"runs_shown":[(63.333,64.)]}]}
+    plan=review_plan(meta,[1],[{"question":q}],{1:{"answer":"63.333","evidence_s":[63.333]}},{1:{"evidence":[]}},100,[],5)
+    assert plan[:2]==[63.3,63.4] and len(plan)==5 and len(set(plan))==5
+    def evidence(t):return {"id":str(t),"start_s":t,"end_s":t,"source":"visual_l2","reason":"Full sampled image."}
+    pool=[evidence(t) for t in plan]
+    assert validate_boundary({"boundary_s":[63.3,63.4]},pool,100,6,"63.4","onset")==pool[:2]
+
+def test_first_state_run_is_locator_not_later_representative():
+    from engine.atlas_evidence import transition_anchor,review_plan
+    meta={"fps":6,"shown_regions":[{"t":97.0,"runs_shown":[(23.5,24.),(96.5,98.)],
+                                    "local_state_runs":[(23.5,24.),(96.5,98.)]}]}
+    # Link to the model-cited representative; search earliest matching run.
+    assert transition_anchor(meta,97.,[97.],"onset",True)==23.5
+    assert transition_anchor(meta,97.,[97.],"onset",False)==96.5
+    # Without a model citation for that region, don't move to an unrelated
+    # distant occurrence merely because the question says first.
+    assert transition_anchor(meta,97.,[42.],"onset",True)==96.5
+    q="At what second does the object first appear?"
+    plan=review_plan(meta,[1],[{"question":q}],{1:{"answer":"97","evidence_s":[97.]}},{1:{"evidence":[]}},120,[],5)
+    assert plan[:2]==[23.4,23.5] and len(plan)<=5
+    assert 96.4 in plan and 96.5 in plan
+
+def test_compound_order_brackets_two_relevant_events_with_same_budget():
+    from engine.atlas_evidence import review_plan
+    q="Which event happens immediately before the light comes on?"
+    meta={"fps":6,"shown_regions":[{"t":3.0,"runs_shown":[(2.833,3.333)]},
+                                   {"t":4.166,"runs_shown":[(4.166,4.833)]}]}
+    mapped={1:{"evidence_s":[3.,4.166],"events":[{"t":3.,"observation":"switch"},{"t":4.166,"observation":"lamp"}]}}
+    plan=review_plan(meta,[1],[{"question":q}],mapped,{1:{"evidence":[]}},10,[],5)
+    assert plan[:4]==[2.8,2.9,4.1,4.2] and len(plan)==5
+    assert review_plan(meta,[1],[{"question":q}],mapped,{1:{"evidence":[]}},10,[],3)==[]
+
+def test_explicit_literal_boundary_is_citation_even_when_evidence_list_omitted(tmp_path):
+    c=ctx(tmp_path,["At what second does the blue screen appear?"])
+    calls=[]
+    def transport(body,*_):
+        calls.append(body)
+        if len(calls)==1:return response([dict(answer(1,[2.5],"2.5"),seek_times=[2.5])])
+        assert len(images(body))<=6
+        return response([dict(answer(1,[],"2.5"),boundary_s=[2.4,2.5])])
+    AtlasAgent(c,config=CFG,transport=transport).run()
+    a=c.avis["answers"][0]
+    assert len(calls)==2
+    assert a["answer_status"]=="answered" and a["answer"]=="2.5"
+    assert a["evidence_interval_s"]==[2.4,2.5]
+    assert len(a["evidence"])==2

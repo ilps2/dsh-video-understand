@@ -119,9 +119,15 @@ def score(gold,preds):
 
 def ledger(calls,correct):
     if not calls:return None
-    seen=set();out={"requests":len(calls),"cost_cny_reported":0.0,"cost_missing":0,
+    # Worker rows are clips, and may contain a screening + review request.
+    # Legacy scorer input may instead contain one row per raw API request.
+    clip_rows=any("api_requests" in c for c in calls)
+    known=all(type(c.get("api_requests")) is int and c["api_requests"]>=0 for c in calls)
+    out={"records":len(calls),"requests":sum(c["api_requests"] for c in calls) if clip_rows and known else (None if clip_rows else len(calls)),
+         "request_count_kind":"api_requests" if clip_rows and known else ("unknown" if clip_rows else "legacy_request_rows"),
+         "cost_cny_reported":0.0,"cost_missing":0,
                     "input_tokens_reported":0,"output_tokens_reported":0,"cache_hit_tokens_reported":0}
-    lats=[]
+    seen=set();lats=[]
     for c in calls:
         rid=c["request_id"]
         if rid in seen:raise ValueError(f"Duplicate request_id {rid}; avoid billing double-counting!")
@@ -134,7 +140,9 @@ def ledger(calls,correct):
         else:out["cost_missing"]+=1
         elapsed=c.get("elapsed_s")
         if type(elapsed) in (int,float) and math.isfinite(elapsed) and elapsed>=0:lats.append(elapsed)
-    out["mean_request_latency_s"]=statistics.mean(lats) if lats else None
+    out["mean_record_elapsed_s"]=statistics.mean(lats) if lats else None
+    # A clip's end-to-end elapsed time is NOT API request latency.
+    out["mean_request_latency_s"]=None if clip_rows else out["mean_record_elapsed_s"]
     out["cost_cny_per_correct_answer"]=out["cost_cny_reported"]/correct if correct and not out["cost_missing"] else None
     out["cost_cny_reported"]=round(out["cost_cny_reported"],8)
     return out

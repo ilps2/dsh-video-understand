@@ -155,6 +155,49 @@ def temporal_observations(row,refs,pool,duration,pixels,typ,answer):
                     return [a,b,base],"local_common_baseline"
     return [],None
 
+def transition_anchor(meta, hint, cited, typ, first=False):
+    """Locate a state boundary from local matching-state runs, not semantic evidence.
+
+    A model often cites a representative crop or an approximate sampled-state
+    endpoint instead of the first occurrence. Match only runs linked to that
+    hint; an unrelated state which happens at the same time is not a reliable
+    semantic match. Prefer a model-cited literal representative over proximity.
+    The returned time is only a seek target for original full-frame validation.
+    """
+    step=1/max(1,meta["fps"])
+    candidates=[]
+    for region in meta.get("shown_regions",[]):
+        rep=region["t"]
+        shown=region.get("runs_shown",[])
+        runs=region.get("local_state_runs",shown)
+        if not runs:continue
+        displayed=[rep,*[t for pair in shown for t in pair]]
+        rep_cited=any(abs(c-rep)<=.051 for c in cited)
+        linked=rep_cited or any(abs(c-d)<=.051 for c in cited for d in displayed)
+        # A representative can be safely linked when the model's numeric hint
+        # is close to it OR inside a rendered run, not merely a coincident
+        # unrelated local (unshown) run.
+        nearby=[(a,b) for a,b in shown if a-step<=hint<=b+step]
+        if abs(rep-hint)>max(.051,step) and not nearby:continue
+        if not nearby:
+            nearby=[(a,b) for a,b in runs if a-step<=rep<=b+step]
+        if not nearby:continue
+        # For an explicitly earliest occurrence, inspect the earliest matching
+        # run of the same model-linked region. Never promote its semantics or
+        # infer continuous presence from this local locator.
+        relevant=runs if first and linked and typ=="onset" else nearby
+        anchors=[a if typ=="onset" else b+step for a,b in relevant]
+        anchor=min(anchors) if first and linked and typ=="onset" else min(anchors,key=lambda t:abs(t-hint))
+        candidates.append((not linked,not rep_cited,abs(rep-hint),abs(anchor-hint),anchor))
+    return min(candidates)[-1] if candidates else hint
+
+
+def needs_compound_order_review(question):
+    q=question.casefold()
+    return any(w in q for w in ("immediately before","immediately after","just before","just after",
+                                 "right before","right after","紧接着","紧挨着","紧邻"))
+
+
 def review_plan(meta,pending,questions,mapped,answers,duration,existing,limit):
     """Reserve complete boundary pairs before generic ranked frame recovery."""
     if limit<=0:return []
@@ -167,36 +210,66 @@ def review_plan(meta,pending,questions,mapped,answers,duration,existing,limit):
     def valid(xs):
         return [float(t) for t in xs[:12] if number(t) and 0<=t<duration] if isinstance(xs,list) else []
     temporal=[]
+    alternatives=[]
+    compound=[]
+    def around(t):
+        # First reserve adjacent 0.1s seeks in the existing extraction grid.
+        # The previous outward rounding sometimes made the two requested
+        # samples >0.25s apart, causing the strict bracket gate to reject them.
+        # The remaining slots expand the local window, not the uniform scan.
+        lo=math.floor(t*10+1e-7)
+        hi=math.ceil(t*10-1e-7)
+        if lo==hi:lo-=1
+        return ((lo/10,hi/10),((hi+1)/10,(lo-1)/10,(hi+2)/10,(lo-2)/10))
     for i in pending:
-        typ=kind(questions[i-1]["question"])
-        if typ not in ("onset","offset"):continue
+        q=questions[i-1]["question"]
+        typ=kind(q)
         row=mapped.get(i,{})
-        primary=valid(row.get("seek_times"))
-        candidate=row.get("answer")
-        try:
-            v=float(candidate)
-            if math.isfinite(v) and 0<=v<duration:primary.insert(0,v)
-        except (ValueError,TypeError):pass
-        primary+=valid(row.get("boundary_s"))+valid(row.get("evidence_s"))
-        primary += [e["start_s"] for e in answers[i]["evidence"]]
-        if not primary:continue
-        t=primary[0]
-        # The visual-state run is a locator only. A representative sample may be
-        # later than onset; prefer its nearest displayed run boundary.
-        runs=[]
-        for region in meta.get("shown_regions",[]):
-            if abs(region["t"]-t)<=max(.051,step):
-                runs.extend((a if typ=="onset" else b+step) for a,b in region.get("runs_shown",[]) if a-step<=t<=b+step)
-        if runs:t=min(runs,key=lambda x:abs(x-t))
-        # Quantize outward to ensure distinct samples on each side of the hint.
-        before=max(0,math.floor((t-step)*10+1e-7)/10)
-        center=max(0,math.ceil(t*10-1e-7)/10)
-        after=math.ceil((t+step)*10-1e-7)/10
-        temporal.append((before,center,after))
-    # Fairness: first reserve before/after for each temporal question. Then
-    # add the center where capacity remains; no lone boundary sample.
-    for before,center,after in temporal:add_group([before,center] if center>before else [0,after])
-    for before,center,after in temporal:add_group([after])
+        cited=valid(row.get("evidence_s")) + [e["start_s"] for e in answers[i]["evidence"] if literal(e)]
+        if typ in ("onset","offset"):
+            primary=valid(row.get("seek_times"))
+            try:
+                v=float(row.get("answer"))
+                if math.isfinite(v) and 0<=v<duration:primary.insert(0,v)
+            except (ValueError,TypeError):pass
+            primary+=valid(row.get("boundary_s"))+cited
+            if not primary:continue
+            first=any(w in q.casefold() for w in ("first","earliest","开始","第一次","最早","首次"))
+            anchor=transition_anchor(meta,primary[0],cited,typ,first)
+            temporal.append(around(anchor))
+            # When the earliest locally matching state and the candidate's
+            # actual run differ substantially, inspect both when capacity
+            # allows. Earlier resemblance is not proof of object identity.
+            if first and typ=="onset":
+                other=transition_anchor(meta,primary[0],cited,typ,False)
+                if abs(other-anchor)>max(.3,2*step):
+                    alternatives.append(around(other))
+        elif typ=="order" and needs_compound_order_review(q):
+            # A compound relation needs two separate event states; one nearby
+            # frame from each isn't enough. Use explicit role timestamps first.
+            roles=row.get("events")
+            times=valid([e.get("t") for e in roles if isinstance(e,dict)]) if isinstance(roles,list) else []
+            times+=cited
+            distinct=[]
+            for t in times:
+                if all(abs(t-x)>max(.2,step) for x in distinct):distinct.append(t)
+            if len(distinct)>=2:
+                anchors=[transition_anchor(meta,t,[t],"onset") for t in distinct[:2]]
+                if abs(anchors[0]-anchors[1])>max(.2,step):
+                    compound.append([around(t) for t in anchors])
+    # Prioritize complete precise timing brackets, then paired compound event
+    # brackets; only use extra slots for neighboring samples. No extra upload
+    # allowance or model round is created by this planner.
+    additional=[]
+    for pair,near in temporal:
+        if add_group(pair):additional.append(near)
+    for events in compound:
+        points=[t for pair,_ in events for t in pair]
+        if add_group(points):additional.extend(near for _,near in events)
+    for pair,near in alternatives:
+        if add_group(pair):additional.append(near)
+    for j in range(4):
+        for near in additional:add_group([near[j]])
     return out
 
 

@@ -36,3 +36,19 @@ def test_public_benchmark_npm_contents():
             "experiments/dynamic_video_bench/score.py","experiments/dynamic_video_bench/README.md"):
         assert required in files
     assert not any("private/" in p or p.endswith((".mp4",".pyc","generation.json","answers.jsonl")) for p in files)
+
+def test_ledger_counts_api_calls_not_video_records():
+    from pathlib import Path
+    import sys
+    root=Path(__file__).resolve().parents[1]
+    sys.path.insert(0,str(root/"experiments/dynamic_video_bench"))
+    from score import ledger
+    calls=[{"request_id":"v1","api_requests":1,"elapsed_s":2.0,"cost_cny":.002},
+           {"request_id":"v2","api_requests":2,"elapsed_s":4.0,"cost_cny":.004}]
+    out=ledger(calls,2)
+    assert out["records"]==2 and out["requests"]==3
+    assert out["request_count_kind"]=="api_requests"
+    assert out["mean_record_elapsed_s"]==3 and out["mean_request_latency_s"] is None
+    assert out["cost_cny_reported"]==.006
+    assert out["cost_cny_per_correct_answer"]==.003
+    assert ledger([calls[0],{"request_id":"unknown"}],1)["requests"] is None

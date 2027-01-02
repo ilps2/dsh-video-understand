@@ -177,7 +177,8 @@ def build(p,d,out,tracking=True,cancelled=lambda:False,temporal_pixels=False):
             "shared_index":{"events":[{"t":round(g["rep"]/rate,3),"score":g["score"],"roi":[g["box"][0]/W,g["box"][1]/H,g["box"][2]/W,g["box"][3]/H],"kind":"localized"} for g in ranks[:160]],
                     "tracks":tracks[:28],"boundary_hypotheses":boundaries,"fps":rate,"samples":n},
             "shown_regions":[{"t":round(g["rep"]/rate,3),"roi":[g["box"][0]/W,g["box"][1]/H,g["box"][2]/W,g["box"][3]/H],
-                    "runs_shown":intervals(g["indices"],rate)[:2]} for g in chosen]}
+                    "runs_shown":intervals(g["indices"],rate)[:2],
+                    "local_state_runs":intervals(g["indices"],rate)} for g in chosen]}
 
     # Private pixel thumbnails of precisely the displayed samples. Never send
     # these extra images, approximate run endpoints, or the entire scan to an API.

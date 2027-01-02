@@ -14,7 +14,7 @@ import urllib.error
 from .hybrid_agent import HybridAgent, AUDIO_WORDS, audio_only, fine, insufficient, track_needed, valid_region, vision_only
 from .evidence_agent import BudgetStop, dumps, parse_json
 from .event_index import plan_event_frames, line_candidates
-from .atlas_evidence import kind, match, validate_boundary, review_plan, literal, absence_value, temporal_value_near, row_for, choose_review, PARTIAL_REASONS, temporal_observations
+from .atlas_evidence import kind, match, validate_boundary, review_plan, literal, absence_value, temporal_value_near, row_for, choose_review, PARTIAL_REASONS, temporal_observations, needs_compound_order_review
 
 MAX_ATLAS_DURATION=180
 MAX_REVIEW=6
@@ -142,6 +142,8 @@ class AtlasAgent(HybridAgent):
                 "fragments":prefix.get("local_motion_fragments",[]),
                 "candidate_boundaries":prefix.get("local_boundary_hypotheses",[]),
                 "crossing_hypotheses":prefix.get("crossing_hypotheses",[])})
+        if prior is not None and temporal:
+            prompt+="\nFor temporal verification, compare the new full-frame pictures around the suspected event. For first appearance, identify the earliest visible matching occurrence, not the later representative crop; for onset/offset use the actual transition interval and the first observed new-state time (right endpoint) as the point estimate, without claiming frame-perfect precision. For immediately-before/after relations, distinguish the two actual event states and cite both. If the earlier occurrence cannot be confirmed, retain uncertainty."
         if prior is not None:
             prompt+="\nTargeted verification of unresolved questions only. Prior model observations are fallible data; use supplied original frames and cite their literal sample times. Prior candidates (not facts): "+dumps(prior)
         msg=self.call([{"role":"user","content":[*images,{"type":"text","text":prompt}]}],
@@ -170,6 +172,10 @@ class AtlasAgent(HybridAgent):
                     if not isinstance(event,dict) or not isinstance(event.get("observation"),str) or not event["observation"].strip():continue
                     e=match(event.get("t"),pool,self.duration,actual=True)
                     if e and e not in refs:refs.append(e)
+            bracket=validate_boundary(r,pool,self.duration,prefix.get("atlas_fps",6),val,typ) if typ in ("onset","offset") else None
+            if bracket:
+                for e in bracket:
+                    if e not in refs:refs.append(e)
             # Approximate run labels point back to an actual displayed crop.
             # Retain that link as partial evidence rather than inventing a new
             # frame. A matching representative is required, not merely a time.
@@ -192,10 +198,7 @@ class AtlasAgent(HybridAgent):
             elif not has_visual:reason="NO_VALID_TIMESTAMP"
             elif absence_value(val) or (val.strip().casefold() in ("no","否","没有") and any(w in q.casefold() for w in ("never","throughout","entire video","从未","整个视频","全程"))):reason="ABSENCE_NOT_PROVEN"
             elif typ in ("onset","offset"):
-                bracket=validate_boundary(r,pool,self.duration,prefix.get("atlas_fps",6),val,typ)
                 if bracket:
-                    for e in bracket:
-                        if e not in refs:refs.append(e)
                     interval=[bracket[0]["start_s"],bracket[-1]["start_s"]]
                 elif temporal_value_near(val,refs,prefix.get("atlas_fps",6),self.duration):
                     reason="UNBRACKETED_TRANSITION"
@@ -271,10 +274,12 @@ class AtlasAgent(HybridAgent):
             pending=[i for i in answers if answers[i]["answer_status"]=="insufficient_evidence" or
                      answers[i].get("evidence_reason") in ("UNBRACKETED_TRANSITION","MISSING_DISTINCT_TIMESTAMPS") or
                      (answers[i].get("evidence_reason")=="MISSING_DISTINCT_EVENT_OBSERVATIONS" and
-                      len({e["start_s"] for e in answers[i]["evidence"] if literal(e)})<2)]
+                      (len({e["start_s"] for e in answers[i]["evidence"] if literal(e)})<2 or
+                       needs_compound_order_review(self.questions[i-1]["question"])))]
             # A missing prose event-role field alone does not justify another
             # paid call if the model already cited multiple actual observations.
-            # A single observed moment still benefits from targeted sampling.
+            # A single observed moment or unresolved compound time relation
+            # benefits from targeted sampling of the two relevant transitions.
             if not pending:diagnostics["review_skipped"]="NO_TARGETED_REVIEW_NEEDED"
             if self.meter.unknown:
                 diagnostics["review_skipped"]="UNKNOWN_USAGE"
