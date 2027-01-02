@@ -87,7 +87,7 @@ class TestBenchmark(unittest.TestCase):
         from unittest.mock import patch
         import compare
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); dataset=root/"dataset"; dataset.mkdir()
+            root=Path(tmp).resolve(); dataset=root/"dataset"; dataset.mkdir()
             (dataset/"private").mkdir();(dataset/"videos").mkdir()
             old=root/"published";old.mkdir();new=root/"candidate";new.mkdir()
             shas={str(old):"a"*40,str(new):"b"*40}
@@ -104,14 +104,15 @@ class TestBenchmark(unittest.TestCase):
             for file,rows in [(dataset/"questions.jsonl",qs),(dataset/"private/answers.jsonl",gold)]:
                 file.write_text("".join(json.dumps(x)+"\n" for x in rows))
             worker_calls=[]
-            def fake_subprocess(args,**kwargs):
+            errors=[]
+            def fake_subprocess_inner(args,**kwargs):
                 if args[0]=="git":
                     return SimpleNamespace(stdout=shas[args[2]]+"\n" if args[3]=="rev-parse" else "")
                 self.assertEqual(Path(args[1]).name,"worker.py")
                 self.assertIn(args[2],shas)
                 body=json.loads(kwargs["input"]);path=Path(body["path"])
-                self.assertEqual(path.parent,dataset/"videos")
-                self.assertTrue(path.is_file());self.assertNotIn("private",json.dumps(body))
+                self.assertEqual(path.resolve().parent,(dataset/"videos").resolve())
+                self.assertTrue(path.is_file());self.assertEqual(set(body),{"path","questions","budget","benchmark_official"})
                 worker_calls.append((path.name,args[2]))
                 data={"elapsed_s":0.1,"usage":{"requests":1,"unknown_usage_requests":0,
                     "estimated_cost_cny_peak":.001,"estimated_cost_cny_offpeak":.0005,
@@ -120,6 +121,9 @@ class TestBenchmark(unittest.TestCase):
                     "warnings":[],"errors":[],"diagnostics":{},"stages":[],
                     "answers":[{"answer":"red","status":"answered","evidence_s":[0.1]} for _ in body["questions"]]}
                 return SimpleNamespace(stdout=json.dumps(data))
+            def fake_subprocess(args,**kwargs):
+                try:return fake_subprocess_inner(args,**kwargs)
+                except Exception as exc:errors.append(repr(exc));raise
             args=["compare.py","--dataset",str(dataset),"--out",str(root/"out"),"--old-root",str(old),"--new-root",str(new),
                   "--old-sha",shas[str(old)],"--new-sha",shas[str(new)]]
             with patch.object(compare.subprocess,"run",side_effect=fake_subprocess),contextlib.redirect_stdout(io.StringIO()):
@@ -128,6 +132,7 @@ class TestBenchmark(unittest.TestCase):
                 self.assertEqual(worker_calls,[])
                 with patch.object(sys,"argv",args+["--run","--budget-cny","1.0"]),patch.dict(os.environ,{"DEEPSEEK_API_KEY":"offline-test-key"},clear=True):
                     compare.main()
+            self.assertEqual(errors,[])
             self.assertEqual(len(worker_calls),100)
             self.assertEqual(len(set(worker_calls)),100)
             data=json.loads((root/"out/results.json").read_text())
